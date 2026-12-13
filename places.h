@@ -84,14 +84,32 @@ void load() {
       favorites[library::decode(name)].push_back(value);
   }
 }
+bool samePath(const wstring &a, const wstring &b) { return !_wcsicmp(a.c_str(), b.c_str()); }
+vector<wstring> owners(const wstring &path) {
+  vector<wstring> result;
+  for (auto &[owner, files] : favorites)
+    if (any_of(files.begin(), files.end(), [&](auto &p) { return samePath(p, path); }))
+      result.push_back(owner);
+  return result;
+}
+wstring ownerLabel(const wstring &owner) {
+  if (owner.empty())
+    return L"全局";
+  for (auto &app : apps)
+    if (app.path == owner)
+      return app.name + L" （" + owner + L"）";
+  return owner;
+}
 bool toggle(const wstring &key, const wstring &path) {
   auto copy = favorites;
   auto &values = copy[key];
-  auto it = find(values.begin(), values.end(), path);
+  auto it = find_if(values.begin(), values.end(), [&](auto &p) { return samePath(p, path); });
   if (it == values.end())
     values.push_back(path);
   else
-    values.erase(it);
+    erase_if(values, [&](auto &p) { return samePath(p, path); });
+  if (values.empty())
+    copy.erase(key);
   ostringstream out;
   for (auto &[app, files] : copy)
     for (auto &f : files)
@@ -106,13 +124,21 @@ vector<Item> docsFor(const wstring *app = nullptr) {
   for (auto &[k, paths] : favorites)
     if (!app || k == *app)
       for (auto &path : paths) {
-        if (none_of(items.begin(), items.end(), [&](auto &a) { return a.path == path; }))
+        if (none_of(items.begin(), items.end(), [&](auto &a) { return samePath(a.path, path); }))
           items.push_back({fs::path(path).filename().wstring(), path, L"", 3});
       }
   return items;
 }
 vector<Item> inlineList;
 bool expanded = false;
+void syncView() {
+  if (!expanded)
+    return;
+  inlineList = pins::entries;
+  auto files = docsFor();
+  inlineList.insert(inlineList.end(), files.begin(), files.end());
+  page = min(page, max(0, (int(inlineList.size()) - 1) / 10));
+}
 void resetView() {
   expanded = false;
   inlineList.clear();
@@ -133,6 +159,11 @@ bool appRow(int i) {
   return i >= 0 && i < int(rows.size()) && rows[i].action == Launch && rows[i].item.type == 0 &&
          query.empty() && arrows();
 }
+bool showsPin(const Row &row) {
+  return row.action == Launch && row.item.type == 0 && (!query.empty() || all) &&
+         pins::findPath(row.item.path) >= 0;
+}
+int arrowRight(const Row &row) { return row.r.right - (showsPin(row) ? px(22) : 0); }
 bool placeRow(int i) { return i >= 0 && i < int(rows.size()) && rows[i].action == Place; }
 bool hasMenu(int i) { return appRow(i) || (placeRow(i) && rows[i].item.type == Menu); }
 void drawRow(HDC dc, const Row &row) {

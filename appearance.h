@@ -1,6 +1,7 @@
 #pragma once
 #include <commdlg.h>
 namespace appearance {
+constexpr int maxTransparency = 60;
 struct Options {
   COLORREF tint = RGB(235, 230, 252);
   int opacity = 80;
@@ -25,7 +26,7 @@ Options read(const fs::path &file) {
   Options data;
   ifstream in(file);
   if (!(in >> data.tint >> data.opacity >> data.acrylic) || data.tint > 0xffffff ||
-      data.opacity < 60 || data.opacity > 100)
+      data.opacity < 100 - maxTransparency || data.opacity > 100)
     return {};
   Options extra = data;
   if (in >> extra.settings >> extra.files >> extra.pinyin >> extra.boost >> extra.primary) {
@@ -62,21 +63,39 @@ void apply() {
   RegGetValueW(HKEY_CURRENT_USER,
                L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &effects, &size);
+  bool enabled = current.opacity < 100 && effects && !(hc.dwFlags & HCF_HIGHCONTRASTON);
+  bool clear = enabled && !current.acrylic;
   MARGINS glass{-1, -1, -1, -1}, solid{};
-  DWM_SYSTEMBACKDROP_TYPE material = DWMSBT_TRANSIENTWINDOW;
-  active = current.acrylic && current.opacity < 100 && effects &&
-           !(hc.dwFlags & HCF_HIGHCONTRASTON) &&
-           SUCCEEDED(DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &material,
-                                           sizeof(material))) &&
+  DWM_SYSTEMBACKDROP_TYPE material =
+      enabled && current.acrylic ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
+  DWM_BLURBEHIND blur{};
+  blur.dwFlags = DWM_BB_ENABLE;
+  blur.fEnable = clear;
+  if (clear) {
+    // Enable per-pixel alpha without requesting a blurred backdrop.
+    blur.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
+    blur.dwFlags |= DWM_BB_BLURREGION;
+  }
+  auto status = DwmEnableBlurBehindWindow(win, &blur);
+  if (blur.hRgnBlur)
+    DeleteObject(blur.hRgnBlur);
+  auto backdrop =
+      DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material));
+  active = enabled && (clear ? SUCCEEDED(status) : SUCCEEDED(backdrop)) &&
            SUCCEEDED(DwmExtendFrameIntoClientArea(win, &glass));
   if (!active) {
     material = DWMSBT_NONE;
+    if (clear) {
+      blur.dwFlags = DWM_BB_ENABLE;
+      blur.fEnable = FALSE;
+      DwmEnableBlurBehindWindow(win, &blur);
+    }
     DwmExtendFrameIntoClientArea(win, &solid);
     DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material));
   }
   InvalidateRect(win, nullptr, FALSE);
 }
-// GDI clears alpha when drawing. Give only the surrounding tint partial coverage.
+// Both columns use the same tint on the home screen.
 // The search pane, icons and type remain opaque even with a white custom color.
 void composite(DWORD *bits, int w, int h, bool home) {
   auto c = surface();
@@ -84,13 +103,13 @@ void composite(DWORD *bits, int w, int h, bool home) {
   DWORD alpha = (current.opacity * 255 + 50) / 100;
   DWORD tint = (alpha << 24) | RGB(GetBValue(c) * alpha / 255, GetGValue(c) * alpha / 255,
                                    GetRValue(c) * alpha / 255);
-  RECT pane = home ? box(6, 6, 253, 403) : box(6, 7, 400, 381), input = box(11, 428, 238, 24);
+  RECT pane = box(6, 7, 400, 381), input = box(11, 428, 238, 24);
   for (int y = 0; y < h; ++y) {
-    bool panelY = y >= pane.top && y < pane.bottom;
+    bool panelY = !home && y >= pane.top && y < pane.bottom;
     bool inputY = y >= input.top && y < input.bottom;
     for (int x = 0; x < w; ++x) {
       DWORD &pixel = bits[y * w + x];
-      if ((pixel & 0xffffff) == rgb && !(panelY && x >= pane.left && x < pane.right) &&
+      if (pixel == rgb && !(panelY && x >= pane.left && x < pane.right) &&
           !(inputY && x >= input.left && x < input.right))
         pixel = tint;
       else
@@ -113,8 +132,8 @@ void show() {
   option(4, L"自定义底色…");
   sep();
   option(5, L"亚克力效果", current.acrylic);
-  for (int i : {60, 70, 80, 90, 100})
-    option(i, (L"底色不透明度  " + to_wstring(i) + L"%").c_str(), current.opacity == i);
+  for (int i = 0; i <= maxTransparency; i += 10)
+    option(100 - i, (L"菜单透明度  " + to_wstring(i) + L"%").c_str(), current.opacity == 100 - i);
   sep();
   option(6, L"恢复默认外观");
   RECT r;
@@ -141,13 +160,9 @@ void show() {
   }
   if (id == 5) {
     next.acrylic = !next.acrylic;
-    if (next.acrylic && next.opacity == 100)
-      next.opacity = 80;
   }
-  if (id >= 60) {
+  if (id >= 100 - maxTransparency && id <= 100)
     next.opacity = id;
-    next.acrylic = id < 100;
-  }
   if (id == 6) {
     next.tint = Options{}.tint;
     next.opacity = 80;
@@ -161,7 +176,7 @@ void show() {
   }
   modal = false;
   if (GetForegroundWindow() != win)
-    ShowWindow(win, SW_HIDE);
+    hide();
   else
     SetFocus(edit);
 }

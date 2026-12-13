@@ -26,7 +26,7 @@ struct Editor {
     EnableWindow(GetDlgItem(h, 414), selected + 1 < size);
     auto &active = data.items[selected];
     for (int id : {416, 418})
-      EnableWindow(GetDlgItem(h, id), active.kind == Custom);
+      EnableWindow(GetDlgItem(h, id), active.kind == Custom && (id != 416 || size > 1));
     SetDlgItemTextW(h, 417, active.kind == PinnedList ? L"固定的程序和文档" : active.path.c_str());
     bool flags[] = {data.pinned, data.recent, data.frequent, data.hoverOpen};
     for (int i = 0; i < 4; i++)
@@ -49,6 +49,9 @@ struct Editor {
       return;
     wstring path(p);
     CoTaskMemFree(p);
+    setFolder(path, add);
+  }
+  void setFolder(const wstring &path, bool add) {
     for (int i = 0; i < int(data.items.size()); i++)
       if (!_wcsicmp(path.c_str(), data.items[i].path.c_str())) {
         selected = i;
@@ -71,6 +74,12 @@ INT_PTR CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     SetWindowLongPtrW(h, DWLP_USER, l);
     reinterpret_cast<Editor *>(l)->update(h);
     return TRUE;
+  }
+  if (m == WM_CTLCOLORSTATIC && e && GetDlgCtrlID(HWND(l)) == 200 + e->selected % 10) {
+    auto dc = HDC(w);
+    SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    SetBkColor(dc, GetSysColor(COLOR_HIGHLIGHT));
+    return INT_PTR(GetSysColorBrush(COLOR_HIGHLIGHT));
   }
   if (m != WM_COMMAND || !e)
     return FALSE;
@@ -110,7 +119,7 @@ INT_PTR CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
   } else if (id == 415 || id == 418)
     e->pick(h, id == 415);
-  else if (id == 416 && list[n].kind == Custom)
+  else if (id == 416 && list.size() > 1 && list[n].kind == Custom)
     list.erase(list.begin() + n);
   else if (id == 424) {
     e->data = defaults();

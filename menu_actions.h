@@ -95,9 +95,11 @@ void contextMenu(int i, POINT pt) {
     AppendMenuW(menu, MF_STRING, 9, L"重命名\tF2");
     if (library::external(item))
       AppendMenuW(menu, MF_STRING, 11, L"从 CoShell 移除（保留文件）");
-    if (places::current.recent)
+    if (places::appRow(i))
+      AppendMenuW(menu, MF_STRING, 13, L"文档列表\t→");
+    if (!query.empty() && places::current.recent)
       recent = documents::jumps(item, ADLT_RECENT);
-    if (places::current.frequent)
+    if (!query.empty() && places::current.frequent)
       frequent = documents::jumps(item, ADLT_FREQUENT);
     if (!recent.empty())
       AppendMenuW(menu, MF_POPUP, UINT_PTR(documents::menu(recent, 200)), L"最近打开");
@@ -117,15 +119,24 @@ void contextMenu(int i, POINT pt) {
       auto replaceMenu = CreatePopupMenu();
       for (int j = 0; j < int(next.size()); ++j) {
         auto s = to_wstring(j + 1) + L"   " + next[j].name;
-        AppendMenuW(replaceMenu, MF_STRING, 100 + j, s.c_str());
+        AppendMenuW(replaceMenu, MF_STRING, 100 + j, documents::menuTitle(s).c_str());
       }
       AppendMenuW(menu, MF_POPUP, UINT_PTR(replaceMenu), L"替换首页固定项");
     }
   }
+  vector<wstring> owners;
+  constexpr int unpinBase = 400;
   if (item.type == 3) {
-    auto files = places::docsFor();
-    auto found = find_if(files.begin(), files.end(), [&](auto &v) { return v.path == item.path; });
-    AppendMenuW(menu, MF_STRING, 12, found == files.end() ? L"固定到固定项目" : L"取消固定此文档");
+    owners = places::owners(item.path);
+    if (find(owners.begin(), owners.end(), L"") == owners.end())
+      AppendMenuW(menu, MF_STRING, 12, L"全局固定此文档");
+    if (!owners.empty()) {
+      auto remove = CreatePopupMenu();
+      for (int j = 0; j < int(owners.size()); ++j)
+        AppendMenuW(remove, MF_STRING, unpinBase + j,
+                    documents::menuTitle(places::ownerLabel(owners[j])).c_str());
+      AppendMenuW(menu, MF_POPUP, UINT_PTR(remove), L"取消固定此文档");
+    }
   }
   if (!packaged) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -139,21 +150,12 @@ void contextMenu(int i, POINT pt) {
   modal = false;
   if (!id)
     return;
-  if (id == 12) {
-    wstring owner;
-    for (auto &[app, files] : places::favorites)
-      if (find(files.begin(), files.end(), item.path) != files.end()) {
-        owner = app;
-        break;
-      }
-    places::pinDoc(owner, item.path);
-    if (places::expanded) {
-      places::inlineList = pins::entries;
-      auto files = places::docsFor();
-      places::inlineList.insert(places::inlineList.end(), files.begin(), files.end());
-      page = 0;
-      refresh();
-    }
+  if (id == 13) {
+    panel::show(item, i);
+    return;
+  }
+  if (id == 12 || (id >= unpinBase && id - unpinBase < int(owners.size()))) {
+    places::pinDoc(id == 12 ? L"" : owners[id - unpinBase], item.path);
     return;
   }
   if (id == 11) {

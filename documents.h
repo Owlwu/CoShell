@@ -54,9 +54,21 @@ vector<Item> jumps(const Item &a, APPDOCLISTTYPE mode) {
   }
   return hits;
 }
-vector<Item> recent() {
+// The Recent folder owns these shortcuts. Persist only filesystem targets.
+wstring linkTarget(const fs::path &path) {
+  ComPtr<IShellLinkW> link;
+  ComPtr<IPersistFile> file;
+  wchar_t target[32768]{};
+  if (FAILED(
+          CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
+      FAILED(link.As(&file)) || FAILED(file->Load(path.c_str(), STGM_READ)) ||
+      link->GetPath(target, ARRAYSIZE(target), nullptr, 0) != S_OK ||
+      !fs::path(target).is_absolute())
+    return {};
+  return target;
+}
+vector<Item> recent(const wstring &root = folder(FOLDERID_Recent), bool targets = false) {
   vector<Item> hits;
-  auto root = folder(FOLDERID_Recent);
   if (root.empty())
     return hits;
   vector<pair<fs::file_time_type, fs::path>> links;
@@ -75,7 +87,10 @@ vector<Item> recent() {
     if (hits.size() >= 13)
       break;
     auto &p = entry.second;
-    hits.push_back({p.stem().wstring(), p.wstring(), L"", 3});
+    auto path = targets ? linkTarget(p) : p.wstring();
+    if (!path.empty() && none_of(hits.begin(), hits.end(),
+                                 [&](auto &a) { return !_wcsicmp(a.path.c_str(), path.c_str()); }))
+      hits.push_back({p.stem().wstring(), path, L"", 3});
   }
   return hits;
 }
@@ -84,29 +99,60 @@ wstring escaped(wstring text) {
     text.insert(i, 1, L'&');
   return text;
 }
+// Reserve room for native checkmarks, icons and submenu arrows. Only shorten
+// the displayed caption, never the path or the command's captured Item.
+int menuTextWidth() {
+  MONITORINFO monitor{sizeof(monitor)};
+  int width = px(288);
+  if (GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &monitor))
+    width = min(width, max(px(80), int(monitor.rcWork.right - monitor.rcWork.left) / 2 - px(96)));
+  return width;
+}
+wstring menuTitle(wstring text) {
+  for (auto &ch : text)
+    if (ch < L' ')
+      ch = L' ';
+  HDC dc = GetDC(win);
+  auto old = SelectObject(dc, menuFont ? menuFont : normal);
+  const int limit = menuTextWidth();
+  auto fits = [&](const wstring &s) {
+    SIZE size{};
+    return GetTextExtentPoint32W(dc, s.c_str(), int(s.size()), &size) && size.cx <= limit;
+  };
+  if (!fits(text)) {
+    // Similar document names often differ only by a timestamp at the end.
+    size_t low = 0, high = text.size();
+    wstring best = L"…";
+    while (low + 1 < high) {
+      size_t keep = (low + high) / 2;
+      size_t tail = text.size() - keep / 3, head = keep - keep / 3;
+      if (head && IS_HIGH_SURROGATE(text[head - 1]))
+        --head;
+      if (tail < text.size() && IS_LOW_SURROGATE(text[tail]))
+        ++tail;
+      auto candidate = text.substr(0, head) + L"…" + text.substr(tail);
+      if (fits(candidate)) {
+        low = keep;
+        best = move(candidate);
+      } else
+        high = keep;
+    }
+    text = move(best);
+  }
+  SelectObject(dc, old);
+  ReleaseDC(win, dc);
+  return escaped(move(text));
+}
 HMENU menu(const vector<Item> &list, int first) {
   HMENU m = CreatePopupMenu();
   if (list.empty())
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"没有可用项目");
   int i = 0;
   for (auto &item : list) {
-    auto title = escaped(item.name);
+    auto title = menuTitle(item.name);
     AppendMenuW(m, MF_STRING, first + i++, title.c_str());
   }
   return m;
-}
-void openRecent() {
-  auto hits = recent();
-  auto m = menu(hits, 1);
-  RECT r;
-  GetWindowRect(win, &r);
-  modal = true;
-  int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, r.left + px(270), r.top + px(185), 0,
-                          win, nullptr);
-  DestroyMenu(m);
-  modal = false;
-  if (id > 0 && id <= int(hits.size()))
-    run(hits[id - 1].path);
 }
 bool copyPath(const wstring &text) {
   auto bytes = (text.size() + 1) * sizeof(wchar_t);

@@ -20,6 +20,8 @@ void load() {
   }
   string text;
   while (entries.size() < limit && getline(stream, text)) {
+    if (text.ends_with('\r'))
+      text.pop_back();
     if (text.empty() || text.size() > 131072)
       continue;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()),

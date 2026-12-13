@@ -16,7 +16,7 @@ double timesMs(bool age = false) {
   return age ? ticks(n) - ticks(c) : ticks(k) + ticks(u);
 }
 void snapshot(fs::path path) {
-  int w = px(W), h = px(H);
+  int w = px(panel::width), h = px(H);
   HDC out = GetDC(win), dc = CreateCompatibleDC(out);
   BITMAPINFO bi{};
   auto &b = bi.bmiHeader;
@@ -47,6 +47,39 @@ void snapshot(fs::path path) {
   DeleteDC(dc);
   ReleaseDC(win, out);
 }
+// Probe only the two empty margins over our own black and white test windows.
+bool checkTransparency(ostream &log) {
+  if (!appearance::active)
+    return true;
+  RECT r{};
+  GetWindowRect(win, &r);
+  int samples[2][2]{};
+  for (int i = 0; i < 2; ++i) {
+    auto backing = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"STATIC",
+                                   L"", WS_POPUP | (i ? SS_WHITERECT : SS_BLACKRECT), r.left, r.top,
+                                   r.right - r.left, r.bottom - r.top, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+    if (!backing)
+      return false;
+    SetWindowPos(backing, win, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    UpdateWindow(backing);
+    UpdateWindow(win);
+    DwmFlush();
+    Sleep(300);
+    DwmFlush();
+    auto dc = GetDC(nullptr);
+    for (int j = 0; j < 2; ++j) {
+      auto color = GetPixel(dc, r.left + px(j ? 263 : 14), r.top + px(373));
+      samples[i][j] = GetRValue(color);
+    }
+    ReleaseDC(nullptr, dc);
+    DestroyWindow(backing);
+  }
+  log << "clear_background left " << samples[0][0] << " " << samples[1][0] << " right "
+      << samples[0][1] << " " << samples[1][1] << endl;
+  return samples[1][0] > samples[0][0] + 25 && samples[1][1] > samples[0][1] + 25;
+}
 // Exercise settings in a private temporary file and render every mode on the same popup.
 bool checkAppearance(ostream &log) {
   using appearance::Options;
@@ -58,7 +91,7 @@ bool checkAppearance(ostream &log) {
   SetWindowTextW(edit, L"kzmb");
   for (auto opt :
        {Options{base, 100, false}, Options{paper, 60, true}, Options{RGB(218, 237, 253), 70, true},
-        Options{RGB(20, 15, 30), 90, true}, Options{}}) {
+        Options{RGB(20, 15, 30), 90, true}, Options{base, 43, false}, Options{}}) {
     ok &= appearance::save(tmp, opt) && appearance::read(tmp) == opt;
     appearance::current = opt;
     appearance::apply();
@@ -69,19 +102,27 @@ bool checkAppearance(ostream &log) {
     auto outer = GetPixel(dc, px(254), px(438));
     ReleaseDC(win, dc);
     bool pass = pane == paper && outer != CLR_INVALID;
-    if (!opt.acrylic)
+    if (opt.opacity == 100)
       pass &= !appearance::active && outer == opt.tint;
     if (appearance::active) {
       auto buffer = vector<DWORD>(px(W) * px(H), 0xffffff);
       appearance::composite(buffer.data(), px(W), px(H), false);
       pass &= buffer[px(150) * px(W) + px(170)] == 0xffffffff;
-      if (opt.tint == paper)
-        pass &= (buffer[px(438) * px(W) + px(254)] >> 24) == 153;
+      auto tint = appearance::surface();
+      buffer.assign(buffer.size(), RGB(GetBValue(tint), GetGValue(tint), GetRValue(tint)));
+      appearance::composite(buffer.data(), px(W), px(H), true);
+      auto alpha = [&](int x, int y) { return int(buffer[px(y) * px(W) + px(x)] >> 24); };
+      int expected = (opt.opacity * 255 + 50) / 100;
+      pass &= alpha(100, 150) == expected && alpha(320, 150) == expected && alpha(55, 440) == 255;
     }
     log << "theme opacity " << opt.opacity << " active " << appearance::active << " outer_bgr "
         << hex << outer << " pane_bgr " << pane << dec << " pass " << pass << endl;
     ok &= pass;
   }
+  SetWindowTextW(edit, L"");
+  appearance::current = Options{base, 60, false};
+  appearance::apply();
+  ok &= checkTransparency(log);
   DeleteFileW(tmp);
   appearance::current = old;
   appearance::apply();
@@ -102,7 +143,7 @@ bool checkSearch() {
          first(L"wangyiyunyinyue", 1) && first(L"网易云音乐", 1) && first(L"VSC", 3) &&
          first(L"qqyy", 4) && first(L"lvcha", 5) && first(L"lücha", 5);
 }
-bool checkPlacement() {
+bool checkPlacement(ostream &log) {
   RECT areas[] = {{0, 0, 2560, 1392},
                   {-1920, 0, 0, 1040},
                   {1920, -400, 3000, 1480},
@@ -110,6 +151,12 @@ bool checkPlacement() {
                   {-460, -640, 0, 0}};
   for (RECT area : areas)
     for (int target : {96, 120, 144, 168, 192, 240}) {
+      for (int x : {int(area.left), int(area.right) - 1, int(area.left + area.right) / 2}) {
+        auto aligned = placement(area, target, true, x);
+        if (aligned.left < area.left || aligned.right > area.right ||
+            aligned.bottom > area.bottom || aligned.top < area.top)
+          return false;
+      }
       auto r = placement(area, target);
       if (r.left < area.left || r.top < area.top || r.right > area.right ||
           r.bottom > area.bottom || r.bottom <= r.top || r.right <= r.left ||
@@ -121,7 +168,11 @@ bool checkPlacement() {
   MONITORINFO info{sizeof(info)};
   if (!GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &info))
     return false;
-  auto expected = placement(info.rcWork, GetDpiForWindow(win));
+  auto anchor = integration::anchor(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), info);
+  auto expected = placement(anchor.area, GetDpiForWindow(win), anchor.detected, anchor.startX);
+  log << "taskbar_anchor " << anchor.detected << " start_x " << anchor.startX << " menu_left "
+      << actual.left << " menu_bottom " << actual.bottom << " work_bottom " << anchor.area.bottom
+      << " gap_px " << anchor.area.bottom - actual.bottom << endl;
   return EqualRect(&actual, &expected) != FALSE;
 }
 bool checkOptions() {
@@ -197,7 +248,157 @@ bool checkLibrary() {
   DeleteFileW(fixture);
   return ok;
 }
-bool placesCheck(ostream &log) {
+// Exercise the real dialog procedure, including both EndDialog paths.
+INT_PTR CALLBACK editorTestProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+  if (msg != WM_INITDIALOG)
+    return places::editProc(h, msg, w, l);
+  using namespace places;
+  auto &e = *reinterpret_cast<Editor *>(l);
+  places::editProc(h, msg, w, l);
+  auto count = e.data.items.size();
+  auto dir = root;
+  auto click = [h](int id) { SendDlgItemMessageW(h, id, BM_CLICK, 0, 0); };
+  click(412);
+  bool ok = e.selected == 10;
+  click(410);
+  click(302);
+  ok &= e.selected == 0 && e.data.items[0].mode == Menu;
+  click(300);
+  click(414);
+  ok &= e.selected == 1 && e.data.items[1].mode == Hidden;
+  click(413);
+  click(301);
+  e.setFolder(dir.native(), true);
+  e.update(h);
+  e.setFolder(dir.native(), true);
+  ok &= e.data.items.size() == count + 1 && e.selected == 1;
+  e.setFolder((dir / L"child").native(), false);
+  ok &= e.data.items[1].name == L"child";
+  click(416);
+  ok &= e.data.items.size() == count;
+  click(420);
+  click(421);
+  click(422);
+  click(423);
+  ok &= !e.data.pinned && !e.data.recent && e.data.frequent && !e.data.hoverOpen;
+  if (!ok)
+    EndDialog(h, -2);
+  else
+    click(e.data.items.front().name == L"保存测试" ? IDOK : IDCANCEL);
+  return TRUE;
+}
+bool checkEditor() {
+  using namespace places;
+  Editor e{defaults()};
+  auto runDialog = [&] {
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(103), win, editorTestProc,
+                           LPARAM(&e));
+  };
+  if (runDialog() != IDCANCEL)
+    return false;
+  load();
+  if (current.items.back().name != L"目录 测试" || current.items.front().mode != Hidden)
+    return false;
+  e.data = defaults();
+  e.data.items.front().name = L"保存测试";
+  e.selected = 0;
+  if (runDialog() != IDOK)
+    return false;
+  load();
+  return current.items.front().name == L"保存测试" && current.items.front().mode == Link &&
+         !current.pinned && !current.recent && current.frequent && !current.hoverOpen;
+}
+bool checkDocPins(const fs::path &dir, const fs::path &file) {
+  using namespace places;
+  auto shortcut = dir / L"临时文档.lnk";
+  {
+    catalog::ComPtr<IShellLinkW> link;
+    catalog::ComPtr<IPersistFile> persist;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&link))) ||
+        FAILED(link->SetPath(file.c_str())) || FAILED(link.As(&persist)) ||
+        FAILED(persist->Save(shortcut.c_str(), TRUE)))
+      return false;
+  }
+  auto recent = documents::recent(dir.native(), true);
+  DeleteFileW(shortcut.c_str());
+  if (recent.size() != 1 || !samePath(recent.front().path, file.native()))
+    return false;
+  auto path = recent.front().path;
+  if (!toggle(L"", path) || !toggle(L"A", path) || !toggle(L"B", lower(path)))
+    return false;
+  load();
+  if (docsFor().size() != 1 || owners(path).size() != 3 || !fs::exists(docsFor()[0].path))
+    return false;
+  Popup popup;
+  popup.manage(popup.top, L"", docsFor(), {}, true);
+  if (GetMenuItemCount(GetSubMenu(popup.top, 0)) != 3)
+    return false;
+  popup.actions[1]();
+  load();
+  return owners(path) == vector<wstring>{L"", L"B"} && toggle(L"", path) && docsFor().size() == 1 &&
+         toggle(L"B", path) && docsFor().empty();
+}
+bool checkDocPanel(const fs::path &dir, const fs::path &file) {
+  using namespace panel;
+  auto old = places::current;
+  places::current.pinned = true;
+  places::current.recent = places::current.frequent = false;
+  auto sample = pins::entries.empty() ? Item{L"示例程序", L"test"} : pins::entries.front();
+  auto owner = sample.path;
+  RECT before{}, after{};
+  GetWindowRect(win, &before);
+  show(sample, 0);
+  bool ok = active() && !places::active && view.lines.empty() && rows[sel].action == PanelMore;
+  auto path = file.native();
+  view.recent = {{L"项目计划.txt", path, L"", 3}};
+  for (int i = 1; i <= 12; ++i) {
+    wstring name = L"会议记录 " + to_wstring(i) + L".txt";
+    view.recent.push_back({name, (file.parent_path() / name).native(), L"", 3});
+  }
+  view.frequent = {view.recent.front()};
+  rebuild();
+  layout();
+  sel = view.base + 1;
+  ok &= view.lines.size() == 14 && isDoc(sel) && !pinAt(sel, rows[sel].r.left + px(5));
+  auto clickPin = [](int i) {
+    auto r = rows[i].r;
+    auto p = MAKELPARAM(r.right - px(12), (r.top + r.bottom) / 2);
+    beginClick(p);
+    SendMessageW(win, WM_LBUTTONUP, 0, p);
+  };
+  clickPin(sel);
+  ok &= active() && view.lines.size() == 15 && view.lines[1].pinned &&
+        places::owners(path) == vector<wstring>{owner};
+  sel = view.base + 3;
+  snapshot(dir / "documents.bmp");
+  clickPin(view.base + 1);
+  ok &= active() && places::owners(path).empty() && !view.lines[1].pinned;
+  for (int i = 20; i < 34; ++i) {
+    auto name = to_wstring(i) + L".txt";
+    view.frequent.push_back({name, (file.parent_path() / name).native(), L"", 3});
+  }
+  rebuild();
+  layout();
+  sel = view.base + 1;
+  SendMessageW(edit, WM_KEYDOWN, VK_END, 0);
+  ok &= view.start == limit() && rows[sel].item.path == view.frequent.back().path;
+  SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
+  GetWindowRect(win, &after);
+  ok &= !active() && EqualRect(&before, &after) && sel == 0;
+  show(sample, 0);
+  places::hoverTarget = 1;
+  show({L"最近项目"}, 0, true);
+  ok &= places::hoverTarget == -1 && view.app.name == L"最近项目";
+  ok &= active() && view.global && view.app.path.empty();
+  SetWindowTextW(edit, L"abc");
+  ok &= !active() && width == W;
+  SetWindowTextW(edit, L"");
+  places::current = move(old);
+  refresh();
+  return ok;
+}
+bool placesCheck(ostream &log, const fs::path &dir) {
   using namespace places;
   wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
   if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"csp", 0, unique))
@@ -228,7 +429,45 @@ bool placesCheck(ostream &log) {
   auto child = root / L"child";
   fs::create_directory(child);
   auto file = child / L"test.txt";
+  bool editorOk = checkEditor();
+  {
+    Popup pop;
+    pop.pending[pop.top] = child.native();
+    pop.populate(pop.top);
+    ok &= GetMenuItemCount(pop.top) == 3 && (GetMenuState(pop.top, 2, MF_BYPOSITION) & MF_GRAYED);
+  }
   ofstream(file) << "test";
+  bool docOk = checkDocPins(root, file);
+  SetWindowTextW(edit, L"");
+  bool panelOk = checkDocPanel(dir, file);
+  log << "inline_documents " << panelOk << endl;
+  ok &= panelOk;
+  for (auto &entry : current.items)
+    entry.mode = Menu;
+  refresh();
+  bool more = count_if(rows.begin(), rows.end(), [](auto &r) { return r.action == Place; }) == 11 &&
+              any_of(rows.begin(), rows.end(), [](auto &r) { return r.item.key == L"more"; });
+  bool arrowsOk = true;
+  for (int bits = 0; bits < 8; ++bits) {
+    current.pinned = bits & 1;
+    current.recent = bits & 2;
+    current.frequent = bits & 4;
+    arrowsOk &= arrows() == (bits != 0);
+    if (homeSlot(0))
+      arrowsOk &= !arrowAt(0, rows[0].r.left) && arrowAt(0, rows[0].r.right - 1) == (bits != 0);
+  }
+  expanded = all = true;
+  refresh();
+  if (!pins::entries.empty()) {
+    int right = rows[0].r.right;
+    arrowsOk &= arrowAt(0, right - px(34)) && !arrowAt(0, right - px(11));
+  }
+  resetView();
+  all = false;
+  refresh();
+  log << "places_editor " << editorOk << " doc_owners_recent " << docOk << " overflow " << more
+      << " arrow_modes " << arrowsOk << endl;
+  ok &= editorOk && docOk && more && arrowsOk;
   {
     Popup pop;
     pop.pending[pop.top] = root.native();
@@ -240,6 +479,19 @@ bool placesCheck(ostream &log) {
       ok &= GetMenuItemCount(sub) == 3;
     }
   }
+  for (int i = 1; i <= 256; ++i)
+    ofstream(child / (to_wstring(i) + L".txt")) << "test";
+  {
+    Popup pop;
+    auto start = Clock::now();
+    pop.pending[pop.top] = child.native();
+    pop.populate(pop.top);
+    bool capped = GetMenuItemCount(pop.top) == 259;
+    log << "folder_limit " << capped << " folder_257_ms " << elapsed(start) << endl;
+    ok &= capped;
+  }
+  for (int i = 1; i <= 256; ++i)
+    DeleteFileW((child / (to_wstring(i) + L".txt")).c_str());
   int tools = -1, icons = -1;
   for (auto &entry : test.items)
     if (entry.name == L"工具") {
@@ -258,6 +510,133 @@ bool placesCheck(ostream &log) {
   root = oldRoot;
   current = move(old);
   favorites = move(original);
+  refresh();
+  return ok;
+}
+bool checkMenuTitles(ostream &log) {
+  wstring prefix = L"2026-10-09 " + wstring(100, L'文');
+  vector<Item> files = {{prefix + L"223631.md"}, {prefix + L"223341.md"}};
+  auto menu = documents::menu(files, 1);
+  places::Popup pop;
+  pop.group(pop.top, L"", files);
+  pop.manage(pop.top, L"", {}, files);
+  auto pin = GetSubMenu(pop.top, 2);
+  auto title = [](HMENU m, UINT index) {
+    wchar_t buf[512]{};
+    GetMenuStringW(m, index, buf, ARRAYSIZE(buf), MF_BYPOSITION);
+    return wstring(buf);
+  };
+  HDC dc = GetDC(win);
+  auto old = SelectObject(dc, menuFont ? menuFont : normal);
+  bool ok = documents::menuTitle(L"A&B.txt") == L"A&&B.txt";
+  int widest = 0;
+  for (int i = 0; i < 2; ++i) {
+    auto t = title(menu, i);
+    SIZE sz{};
+    ok &= GetTextExtentPoint32W(dc, t.c_str(), int(t.size()), &sz) &&
+          sz.cx <= documents::menuTextWidth() && t.starts_with(L"2026-10-09") &&
+          t.ends_with(i ? L"223341.md" : L"223631.md") && t.find(L'…') != wstring::npos &&
+          t == title(pop.top, i) && t == title(pin, i + 1);
+    widest = max(widest, int(sz.cx));
+  }
+  SelectObject(dc, old);
+  ReleaseDC(win, dc);
+  DestroyMenu(menu);
+  log << "menu_width " << ok << " text_px " << widest << " limit_px " << documents::menuTextWidth()
+      << endl;
+  return ok;
+}
+bool checkPrograms(const fs::path &dir, ostream &log) {
+  all = true;
+  programs::reset();
+  refresh();
+  bool ok = programs::visible();
+  if (programs::limit()) {
+    auto fixedBack = [] {
+      for (auto &r : rows)
+        if (r.action == Programs)
+          return r.r.top == px(388) && r.r.right == px(256);
+      return false;
+    };
+    ok &= fixedBack() && (rows[16].action == Launch || rows[16].action == ProgramFolder) &&
+          rows[16].r.bottom == px(383);
+    auto t = programs::thumb();
+    auto point = [](int y) { return MAKELPARAM(px(250), y); };
+    SendMessageW(win, WM_LBUTTONDOWN, MK_LBUTTON, point(t.top + 1));
+    SendMessageW(win, WM_MOUSEMOVE, MK_LBUTTON, point(px(383)));
+    SendMessageW(win, WM_LBUTTONUP, 0, point(px(383)));
+    ok &= programs::first == programs::limit() &&
+          rows[16].item.path == programs::entries.back().item.path && programs::grip < 0 &&
+          GetCapture() != win && fixedBack();
+    auto key = [](WPARAM k) { SendMessageW(edit, WM_KEYDOWN, k, 0); };
+    key(VK_HOME);
+    ok &= programs::first == 0 && sel == 0;
+    sel = 16;
+    key(VK_DOWN);
+    ok &= programs::first == 1 && sel == 16;
+    key(VK_UP);
+    ok &= rows[sel].item.path == programs::entries[16].item.path;
+    key(VK_END);
+    ok &= rows[sel].item.path == programs::entries.back().item.path;
+    key(VK_PRIOR);
+    key(VK_NEXT);
+    ok &= rows[sel].item.path == programs::entries.back().item.path;
+    programs::scrollTo(programs::limit() / 2, programs::limit() / 2);
+  }
+  auto &entries = programs::entries;
+  const auto rootSize = entries.size();
+  int groups = 0;
+  for (auto &e : entries)
+    groups += e.item.type == 2;
+  log << "program_root " << rootSize << " folders " << groups << " catalog " << apps.size() << endl;
+  auto folderIndex = [&](const wstring &name) {
+    for (int i = 0; i < int(entries.size()); ++i)
+      if (entries[i].item.type == 2 && entries[i].item.path == name)
+        return i;
+    return -1;
+  };
+  int firstFolder = folderIndex(L"7-zip");
+  if (firstFolder < 0)
+    firstFolder = int(rootSize) - groups;
+  if (groups) {
+    auto folderPath = entries[firstFolder].item.path;
+    programs::scrollTo(max(0, firstFolder - 3), firstFolder);
+    auto key = [](WPARAM k) { SendMessageW(edit, WM_KEYDOWN, k, 0); };
+    key(VK_RIGHT);
+    ok &= entries.size() > rootSize && rows[sel].item.path == folderPath;
+    key(VK_RIGHT);
+    ok &= programs::first + sel == firstFolder + 1;
+    key(VK_LEFT);
+    ok &= rows[sel].item.path == folderPath;
+    key(VK_LEFT);
+    ok &= entries.size() == rootSize && programs::expanded.empty();
+    programs::toggle(firstFolder);
+    int git = folderIndex(L"git");
+    if (git >= 0 && git != firstFolder && git - firstFolder < 12)
+      programs::toggle(git);
+    snapshot(dir / "programs.bmp");
+    programs::expanded.clear();
+    // Walk every level and check that no launcher was lost or duplicated.
+    for (auto &a : apps) {
+      fs::path path;
+      for (auto &part : fs::path(a.programFolder)) {
+        path /= part;
+        programs::expanded.insert(lower(path.native()));
+      }
+    }
+    programs::rebuild();
+    multiset<wstring> expected, actual;
+    for (auto &a : apps)
+      expected.insert(a.path);
+    for (auto &e : entries)
+      if (e.item.type == 0)
+        actual.insert(e.item.path);
+    ok &= expected == actual;
+  } else
+    snapshot(dir / "programs.bmp");
+  programs::reset();
+  all = false;
+  refresh();
   return ok;
 }
 int benchmark(double indexMs) {
@@ -288,7 +667,11 @@ int benchmark(double indexMs) {
     log << endl;
   };
   vector<double> reopen, flush, local, files, withDelay;
-  int errors = 0;
+  bool compactOk = checkPrograms(dir, log);
+  log << "compact_programs_scroll " << compactOk << endl;
+  int errors = compactOk ? 0 : 1;
+  if (!checkMenuTitles(log))
+    ++errors;
   int minLight = 100;
   for (int i = 0; i < 20; i++) {
     hide();
@@ -381,7 +764,7 @@ int benchmark(double indexMs) {
       << " hooks_installed " << bool(integration::mouse || integration::keyboard) << endl;
   if (!tapOk || integration::mouse || integration::keyboard)
     ++errors;
-  if (!placesCheck(log))
+  if (!placesCheck(log, dir))
     ++errors;
   bool lib = checkLibrary();
   int available = 0;
@@ -396,7 +779,7 @@ int benchmark(double indexMs) {
       << " apps_with_jump_samples " << available << endl;
   if (!lib)
     ++errors;
-  bool placementOk = checkPlacement(), optionsOk = checkOptions();
+  bool placementOk = checkPlacement(log), optionsOk = checkOptions();
   log << "placement_30_and_native " << placementOk << " options_roundtrip " << optionsOk << endl;
   if (!placementOk || !optionsOk)
     ++errors;
@@ -437,6 +820,10 @@ bool pinSmoke() {
   pins::load();
   refresh();
   bool ok = pins::entries.empty();
+  ofstream(pins::file, ios::binary) << library::encode(apps[0].path) << "\r\n";
+  pins::load();
+  ok &= pins::entries.size() == 1 && pins::findPath(apps[0].path) == 0;
+  pins::entries.clear();
   for (int i = 0; i < 10; i++)
     pinCommand(5, apps[i]);
   pinCommand(102, apps[10]);

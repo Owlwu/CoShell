@@ -10,7 +10,27 @@ void refreshCurrent() {
 void pinDoc(wstring app, wstring path) {
   if (!toggle(app, path))
     MessageBoxW(win, L"无法保存固定项目。", L"CoShell", MB_ICONWARNING);
-  refreshCurrent();
+  if (panel::active())
+    panel::changed(path);
+  else
+    refreshCurrent();
+}
+void pickDoc(wstring owner) {
+  wchar_t p[32768]{};
+  OPENFILENAMEW f{sizeof(f)};
+  f.hwndOwner = win;
+  f.lpstrFile = p;
+  f.nMaxFile = ARRAYSIZE(p);
+  f.Flags = OFN_FILEMUSTEXIST | OFN_DONTADDTORECENT | OFN_NOCHANGEDIR;
+  modal = true;
+  bool ok = GetOpenFileNameW(&f);
+  modal = false;
+  if (ok) {
+    auto keys = owners(p);
+    if (find(keys.begin(), keys.end(), owner) == keys.end())
+      pinDoc(owner, p);
+  }
+  SetFocus(edit);
 }
 void openShell(wstring target) {
   if (!target.starts_with(L"shell:")) {
@@ -74,13 +94,13 @@ struct Popup {
   }
   void add(HMENU m, const wstring &text, Action action) {
     actions.push_back(move(action));
-    auto t = documents::escaped(text);
+    auto t = documents::menuTitle(text);
     AppendMenuW(m, MF_STRING, actions.size(), t.c_str());
   }
   void branch(HMENU m, const wstring &name, const wstring &path) {
     HMENU sub = CreatePopupMenu();
     pending[sub] = path;
-    AppendMenuW(m, MF_POPUP, UINT_PTR(sub), documents::escaped(name).c_str());
+    AppendMenuW(m, MF_POPUP, UINT_PTR(sub), documents::menuTitle(name).c_str());
   }
   void populate(HMENU m) {
     auto it = pending.find(m);
@@ -155,74 +175,35 @@ struct Popup {
       image(m, icon(a, false));
     }
   }
-  void manage(HMENU m, const wstring &owner, const vector<Item> &pinsList, vector<Item> options) {
+  void manage(HMENU m, const wstring &owner, const vector<Item> &pinsList, vector<Item> options,
+              bool aggregate = false) {
     if (!pinsList.empty()) {
       auto remove = CreatePopupMenu();
-      for (auto &a : pinsList)
-        add(remove, a.name, [owner, p = a.path] { pinDoc(owner, p); });
+      for (auto &a : pinsList) {
+        if (aggregate) {
+          for (auto &key : owners(a.path))
+            add(remove, a.name + L" — " + ownerLabel(key), [key, p = a.path] { pinDoc(key, p); });
+        } else
+          add(remove, a.name, [owner, p = a.path] { pinDoc(owner, p); });
+      }
       AppendMenuW(m, MF_POPUP, UINT_PTR(remove), L"取消固定");
     }
     auto pin = CreatePopupMenu();
-    add(pin, L"选择文件…", [owner] {
-      wchar_t p[32768]{};
-      OPENFILENAMEW f{sizeof(f)};
-      f.hwndOwner = win;
-      f.lpstrFile = p;
-      f.nMaxFile = 32768;
-      f.Flags = OFN_FILEMUSTEXIST | OFN_DONTADDTORECENT | OFN_NOCHANGEDIR;
-      modal = true;
-      bool ok = GetOpenFileNameW(&f);
-      modal = false;
-      if (ok) {
-        auto &list = favorites[owner];
-        if (find(list.begin(), list.end(), p) == list.end())
-          pinDoc(owner, p);
-      }
-    });
+    add(pin, L"选择文件…", [owner] { pickDoc(owner); });
     for (auto &a : options) {
-      if (any_of(pinsList.begin(), pinsList.end(), [&](auto &b) { return b.path == a.path; }))
+      auto keys = owners(a.path);
+      if (find(keys.begin(), keys.end(), owner) != keys.end())
         continue;
       add(pin, a.name, [owner, p = a.path] { pinDoc(owner, p); });
     }
     AppendMenuW(m, MF_POPUP, UINT_PTR(pin), L"固定文档");
   }
-  void jumps(const Item &app) {
-    auto pinned = docsFor(&app.path);
-    vector<Item> recent, frequent;
-    if (current.recent)
-      recent = documents::jumps(app, ADLT_RECENT);
-    if (current.frequent)
-      frequent = documents::jumps(app, ADLT_FREQUENT);
-    if (current.pinned) {
-      group(top, L"固定项目", pinned);
-      auto filtered = [&](const Item &a) {
-        return any_of(pinned.begin(), pinned.end(), [&](auto &b) { return a.path == b.path; });
-      };
-      erase_if(recent, filtered);
-      erase_if(frequent, filtered);
-    }
-    group(top, L"最近打开", recent);
-    group(top, L"经常打开", frequent);
-    if (!GetMenuItemCount(top))
-      heading(top, L"暂无文档");
-    AppendMenuW(top, MF_SEPARATOR, 0, nullptr);
-    if (current.pinned) {
-      for (auto &a : frequent)
-        if (none_of(recent.begin(), recent.end(), [&](auto &b) { return b.path == a.path; }))
-          recent.push_back(a);
-      manage(top, app.path, pinned, recent);
-    }
-    add(top, L"打开 " + app.name, [app] { launchItem(app); });
-  }
   void place(HMENU m, const Entry &entry) {
-    if (entry.kind == RecentList) {
-      group(m, L"最近打开", documents::recent());
-      add(m, L"打开最近项目文件夹", [p = entry.path] { run(p); });
-    } else if (entry.kind == PinnedList) {
+    if (entry.kind == PinnedList) {
       group(m, L"固定程序", pins::entries);
-      group(m, L"固定文档", docsFor());
-      auto own = docsFor(&empty);
-      manage(m, L"", own, documents::recent());
+      auto files = docsFor();
+      group(m, L"固定文档", files);
+      manage(m, L"", files, documents::recent(folder(FOLDERID_Recent), true), true);
     } else if (entry.kind == Settings) {
       for (auto &a : settings)
         if (a.path.starts_with(L"ms-settings:"))
@@ -232,11 +213,42 @@ struct Popup {
       populate(m);
     }
   }
-  wstring empty;
+  int candidate = -1;
+  ULONGLONG since = 0;
+  bool switching = false;
+  POINT initial{};
+  void trackSwitch();
   void show(int row);
 };
 Popup *active = nullptr;
 int hoverTarget = -1;
+POINT dismissedAt{LONG_MIN, LONG_MIN};
+bool arrowAt(int i, int x);
+int underPointer() {
+  POINT p{};
+  if (!GetCursorPos(&p) || WindowFromPoint(p) != win)
+    return -1;
+  ScreenToClient(win, &p);
+  int i = hit(MAKELPARAM(p.x, p.y));
+  return arrowAt(i, p.x) ? i : -1;
+}
+// TrackPopupMenu captures mouse moves. Only switch after a dwell on another arrow.
+void Popup::trackSwitch() {
+  POINT p{};
+  GetCursorPos(&p);
+  if (initial.x == p.x && initial.y == p.y) {
+    candidate = -1;
+    return;
+  }
+  int next = underPointer();
+  if (next != candidate) {
+    candidate = next;
+    since = GetTickCount64();
+  } else if (next >= 0 && next != hover && GetTickCount64() - since >= 420) {
+    switching = true;
+    EndMenu();
+  }
+}
 void Popup::show(int i) {
   if (bench || modal || active || i < 0 || i >= int(rows.size()))
     return;
@@ -249,9 +261,14 @@ void Popup::show(int i) {
   modal = true;
   hover = i;
   repaint();
+  GetCursorPos(&initial);
+  if (current.hoverOpen)
+    SetTimer(win, 7, 60, nullptr);
   int id = TrackPopupMenuEx(top, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN, p.x, p.y, win,
                             nullptr);
+  KillTimer(win, 7);
   active = nullptr;
+  GetCursorPos(&dismissedAt);
   modal = false;
   hover = -1;
   repaint();
@@ -259,26 +276,40 @@ void Popup::show(int i) {
     actions[id - 1]();
   else if (GetForegroundWindow() != win)
     hide();
+  else if (switching && underPointer() == candidate) {
+    // Return from the native menu loop before opening the next popup.
+    PostMessageW(win, WM_APP + 8, candidate, 0);
+  } else
+    SetFocus(edit);
+}
+void stopHover() {
+  KillTimer(win, 6);
+  hoverTarget = -1;
+  GetCursorPos(&dismissedAt);
 }
 void go(int i, bool asLink) {
   if (bench || modal || i < 0 || i >= int(rows.size()))
     return;
   auto item = rows[i].item;
-  Popup pop;
-  if (appRow(i)) {
-    pop.jumps(item);
-    pop.show(i);
+  if (appRow(i) || (placeRow(i) && item.key == L"recent" && item.type == Menu && !asLink)) {
+    if (panel::active() && panel::view.app.path == item.path)
+      panel::close();
+    else
+      panel::show(item, i, placeRow(i));
     return;
   }
   if (!placeRow(i))
     return;
+  Popup pop;
   if (item.key == L"more") {
     auto v = visible();
     for (size_t n = 10; n < v.size(); ++n) {
       auto entry = current.items[v[n]];
-      if (entry.mode == Menu) {
+      if (entry.mode == Menu && entry.kind == RecentList)
+        pop.add(pop.top, entry.name, [entry, i] { panel::show({entry.name}, i, true); });
+      else if (entry.mode == Menu) {
         auto sub = CreatePopupMenu();
-        AppendMenuW(pop.top, MF_POPUP, UINT_PTR(sub), documents::escaped(entry.name).c_str());
+        AppendMenuW(pop.top, MF_POPUP, UINT_PTR(sub), documents::menuTitle(entry.name).c_str());
         if (entry.kind == Folder || entry.kind == Custom)
           pop.pending[sub] = entry.path;
         else
@@ -286,9 +317,6 @@ void go(int i, bool asLink) {
       } else
         pop.add(pop.top, entry.name, [entry] {
           if (entry.kind == PinnedList) {
-            inlineList = pins::entries;
-            auto files = docsFor();
-            inlineList.insert(inlineList.end(), files.begin(), files.end());
             expanded = all = true;
             page = 0;
             refresh();
@@ -309,18 +337,29 @@ void go(int i, bool asLink) {
     return;
   }
   if (it->kind == PinnedList) {
-    inlineList = pins::entries;
-    auto files = docsFor();
-    inlineList.insert(inlineList.end(), files.begin(), files.end());
     expanded = all = true;
     page = 0;
     refresh();
   } else
     openShell(it->path);
 }
-bool arrowAt(int i, int x) { return hasMenu(i) && (placeRow(i) || x >= rows[i].r.right - px(24)); }
+bool arrowAt(int i, int x) {
+  if (!hasMenu(i))
+    return false;
+  if (placeRow(i))
+    return true;
+  int right = arrowRight(rows[i]);
+  return x >= right - px(24) && x < right;
+}
 void watch(int i, int x) {
   int next = (!modal && !bench && current.hoverOpen && pressed < 0 && arrowAt(i, x)) ? i : -1;
+  if (panel::active() && next == panel::view.anchor)
+    next = -1;
+  POINT p{};
+  if (GetCursorPos(&p) && p.x == dismissedAt.x && p.y == dismissedAt.y)
+    next = -1;
+  else
+    dismissedAt = {LONG_MIN, LONG_MIN};
   if (next == hoverTarget)
     return;
   KillTimer(win, 6);

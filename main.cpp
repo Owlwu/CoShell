@@ -27,7 +27,7 @@ double elapsed(Clock::time_point t) {
 struct Item {
   wstring name, path, key;
   int type = 0;
-  wstring literal, alias, full, initials, original;
+  wstring literal, alias, full, initials, original, programFolder;
 };
 struct Row {
   RECT r;
@@ -58,7 +58,7 @@ vector<Item> apps, docs,
                 {L"任务栏设置", L"ms-settings:taskbar", L"taskbar", 1}};
 vector<Row> rows;
 HWND win, edit, ev;
-HFONT normal, captionFont, glyph;
+HFONT normal, captionFont, glyph, menuFont;
 int dpi = 96, sel = 0, hover = -1, page = 0;
 bool smoke = false, all = false, bench = false, online = false, waiting = false, modal = false,
      hot = false;
@@ -101,6 +101,8 @@ void indexApps() {
       if (k.find(L"uninstall") != wstring::npos || k.find(L"卸载") != wstring::npos)
         continue;
       unique[k] = {n, p.wstring(), k};
+      if (it.depth() > 0)
+        unique[k].programFolder = p.parent_path().lexically_relative(root).native();
     }
   }
   for (auto &[k, v] : unique)
@@ -119,45 +121,116 @@ void indexApps() {
   }
 }
 #include "pins.h"
+void hide();
 #include "appearance.h"
+#include "integration.h"
 #include "search.h"
 #include "library.h"
 #include "catalog.h"
 wstring category(const Item &a);
 extern int pressed, drop;
 extern bool dragging;
-enum { Place, Import, Preferences, Style, Launch, Programs, Power, Clear, More, Next, Prev };
+enum {
+  Place,
+  Import,
+  Preferences,
+  Style,
+  Launch,
+  Programs,
+  Power,
+  Clear,
+  More,
+  Next,
+  Prev,
+  PanelMore,
+  PanelClose,
+  ProgramFolder
+};
 void label(HDC, RECT, const wstring &, COLORREF, HFONT, bool center = false);
 #include "places.h"
+void layout();
+void repaint();
+void fill(HDC, RECT, COLORREF);
+HICON icon(const Item &, bool);
+void run(const wstring &, const wchar_t *args = nullptr);
+namespace places {
+void pinDoc(wstring, wstring);
+void stopHover();
+} // namespace places
+#include "documents.h"
+#include "doc_panel.h"
+#include "program_tree.h"
+namespace programs {
+constexpr int count = 17, height = 22, top = 9;
+int first = 0, wheel = 0, grip = -1;
+bool visible() { return all && !places::expanded && query.empty(); }
+int limit() { return max(0, int(entries.size()) - count); }
+RECT track() { return box(244, top, 14, count * height); }
+RECT thumb() {
+  auto bar = track();
+  int span = bar.bottom - bar.top;
+  int length = max(px(24), MulDiv(span, count, max(count, int(entries.size()))));
+  int y = bar.top + MulDiv(first, span - length, max(1, limit()));
+  return {px(249), y, px(252), y + length};
+}
+void reset() {
+  entries.clear();
+  expanded.clear();
+  first = wheel = 0;
+  if (grip >= 0) {
+    grip = -1;
+    if (GetCapture() == win)
+      ReleaseCapture();
+  }
+}
+} // namespace programs
 void layout() {
   rows.clear();
   auto row = [](int x, int y, int w, int h, Item item, int act = Launch) {
     rows.push_back({box(x, y, w, h), item, act});
   };
   if (query.empty()) {
-    int start = all ? page * 10 : 0;
-    const auto &list = all ? places::listing() : pins::entries;
-    for (int i = 0; i < pins::limit && start + i < int(list.size()); ++i)
-      row(10, 12 + i * 36, 244, 36, list[start + i]);
-    auto visible = places::visible();
-    int count = min(int(visible.size()), 11);
-    int height = count > 0 ? min(36, 315 / count) : 36;
-    for (int n = 0; n < count; ++n) {
-      auto &e = places::current.items[visible[n]];
-      if (n == 10 && visible.size() > 11)
-        row(266, 10 + n * height, 140, height, {L"更多项目", L"", L"more", places::Menu}, Place);
-      else {
-        auto key = e.kind == places::RecentList   ? L"recent"
-                   : e.kind == places::PinnedList ? L"pins"
-                   : e.kind == places::Settings   ? L"settings"
-                                                  : L"";
-        row(266, 10 + n * height, 140, height, {e.name, e.path, key, e.mode}, Place);
+    bool compact = programs::visible();
+    if (compact) {
+      programs::first = min(programs::first, programs::limit());
+      for (int i = 0; i < programs::count && programs::first + i < int(programs::entries.size());
+           ++i) {
+        auto &entry = programs::entries[programs::first + i];
+        row(8, programs::top + i * programs::height, 236, programs::height, entry.item,
+            entry.item.type == 2 ? ProgramFolder : Launch);
       }
+    } else {
+      int start = all ? page * 10 : 0;
+      const auto &list = all ? places::listing() : pins::entries;
+      for (int i = 0; i < pins::limit && start + i < int(list.size()); ++i)
+        row(10, 12 + i * 36, 244, 36, list[start + i]);
     }
-    row(269, 329, 135, 34, {L"添加程序"}, Import);
-    row(269, 365, 135, 34, {L"CoShell 设置"}, Preferences);
-    row(10, 377, all ? 152 : 244, 27, {all ? L"返回" : L"所有程序"}, Programs);
-    if (all) {
+    if (panel::active())
+      panel::appendRows();
+    else {
+      auto visible = places::visible();
+      int count = min(int(visible.size()), 11);
+      int height = count > 0 ? min(36, 315 / count) : 36;
+      for (int n = 0; n < count; ++n) {
+        auto &e = places::current.items[visible[n]];
+        if (n == 10 && visible.size() > 11)
+          row(266, 10 + n * height, 140, height, {L"更多项目", L"", L"more", places::Menu}, Place);
+        else {
+          auto key = e.kind == places::RecentList   ? L"recent"
+                     : e.kind == places::PinnedList ? L"pins"
+                     : e.kind == places::Settings   ? L"settings"
+                                                    : L"";
+          row(266, 10 + n * height, 140, height, {e.name, e.path, key, e.mode}, Place);
+        }
+      }
+      row(269, 329, 135, 34, {L"添加程序"}, Import);
+      row(269, 365, 135, 34, {L"CoShell 设置"}, Preferences);
+    }
+    if (compact)
+      row(8, 388, 248, 25, {L"返回"}, Programs);
+    else
+      row(10, 377, all ? 152 : 244, 27, {all ? L"返回" : L"所有程序"}, Programs);
+    if (places::expanded) {
       if (page)
         row(175, 377, 36, 27, {L"‹"}, Prev);
       if ((page + 1) * 10 < int(places::listing().size()))
@@ -216,6 +289,10 @@ void layout() {
 }
 void repaint() { InvalidateRect(win, nullptr, FALSE); }
 void refresh() {
+  panel::reset();
+  places::syncView();
+  if (programs::visible())
+    programs::rebuild();
   hover = -1;
   sel = 0;
   layout();
@@ -225,6 +302,7 @@ void change() {
   wchar_t buf[260]{};
   GetWindowTextW(edit, buf, 260);
   query = buf;
+  programs::reset();
   places::resetView();
   KillTimer(win, 1);
   KillTimer(win, 2);
@@ -358,12 +436,21 @@ HICON icon(const Item &a, bool big) {
 }
 void draw(HDC dc) {
   SetBkMode(dc, TRANSPARENT);
-  fill(dc, box(0, 0, W, H), appearance::surface());
+  fill(dc, box(0, 0, panel::width, H), appearance::surface());
   bool home = query.empty();
   if (home) {
-    roundBox(dc, box(6, 6, 253, 403), paper, RGB(218, 218, 221), 7);
-    fill(dc, box(16, 375, 234, 1), RGB(231, 231, 233));
-    fill(dc, box(275, 326, 121, 1), RGB(218, 218, 222));
+    bool compact = programs::visible();
+    if (!appearance::active)
+      roundBox(dc, box(6, 6, 253, compact ? 409 : 403), paper, RGB(218, 218, 221), 7);
+    fill(dc, compact ? box(10, 386, 244, 1) : box(16, 375, 234, 1), RGB(231, 231, 233));
+    if (compact && programs::limit()) {
+      auto color = programs::grip < 0 ? RGB(141, 141, 142) : RGB(92, 92, 93);
+      roundBox(dc, programs::thumb(), color, color, 2);
+    }
+    if (panel::active())
+      panel::draw(dc);
+    else
+      fill(dc, box(275, 326, 121, 1), RGB(218, 218, 222));
     if (places::expanded && places::inlineList.empty())
       label(dc, box(10, 163, 244, 26), L"暂无固定项目", ink, normal, true);
     if (!all && pins::entries.empty()) {
@@ -371,7 +458,7 @@ void draw(HDC dc) {
       label(dc, box(10, 191, 245, 22), L"在“所有程序”中右击即可固定", RGB(100, 100, 110),
             captionFont, true);
     }
-    if (all)
+    if (places::expanded)
       label(dc, box(91, 377, 79, 27),
             to_wstring(page + 1) + L" / " +
                 to_wstring(max(size_t(1), (places::listing().size() + 9) / 10)),
@@ -382,7 +469,7 @@ void draw(HDC dc) {
       label(dc, box(12, 160, 388, 34), waiting ? L"正在搜索…" : L"没有匹配的结果",
             RGB(102, 102, 110), normal, true);
   }
-  fill(dc, box(0, 416, W, 1), RGB(214, 214, 218));
+  fill(dc, box(0, 416, panel::width, 1), RGB(214, 214, 218));
   roundBox(dc, box(11, 428, 238, 24), paper, RGB(172, 172, 176), 5);
   if (home)
     label(dc, box(12, 428, 24, 24), L"\uE721", RGB(91, 107, 122), glyph, true);
@@ -393,8 +480,19 @@ void draw(HDC dc) {
       label(dc, r, a.item.name, blue, captionFont);
       continue;
     }
-    if ((hover >= 0 ? hover : sel) == i && a.action != Clear) {
+    bool hotRow = (hover >= 0 ? hover : sel) == i;
+    if (panel::active() && panel::view.anchor == i && !panel::view.global)
+      roundBox(dc, r, RGB(236, 241, 249), RGB(210, 221, 236), 4);
+    if (hotRow && a.action != Clear) {
       roundBox(dc, r, RGB(222, 236, 252), RGB(207, 226, 249), 4);
+    }
+    if (panel::isDoc(i)) {
+      panel::drawDoc(dc, i, hotRow);
+      continue;
+    }
+    if (a.action == PanelClose || a.action == PanelMore) {
+      label(dc, r, a.item.name, blue, a.action == PanelClose ? glyph : captionFont, true);
+      continue;
     }
     int middle = (r.top + r.bottom) / 2;
     if (a.action == Clear) {
@@ -430,9 +528,26 @@ void draw(HDC dc) {
       label(dc, r, a.item.name, ink, normal, true);
       continue;
     }
-    bool large = home && a.action == Launch && r.left < px(250);
+    if (programs::visible() && a.action == Programs) {
+      label(dc, {px(10), r.top, px(26), r.bottom}, L"\uE76B", ink, glyph, true);
+      r.left = px(46);
+      label(dc, r, a.item.name, ink, normal);
+      continue;
+    }
+    bool compactApp = programs::visible() && (a.action == Launch || a.action == ProgramFolder);
+    if (compactApp) {
+      auto &entry = programs::entries[programs::first + i];
+      r.left += px(16 * min(entry.depth, 7));
+      if (a.action == ProgramFolder) {
+        bool open = programs::expanded.contains(a.item.path);
+        label(dc, {r.right - px(24), r.top, r.right, r.bottom}, open ? L"\uE70D" : L"\uE76C",
+              RGB(95, 99, 108), glyph, true);
+        r.right -= px(24);
+      }
+    }
+    bool large = home && !compactApp && a.action == Launch && r.left < px(250);
     int size = px(large ? 26 : 16);
-    int x = r.left + px(large ? 6 : 4);
+    int x = r.left + px(compactApp ? 2 : large ? 6 : 4);
     if (a.action == More || a.action == Programs || a.item.type == 1) {
       const wchar_t *g = a.action == More                ? L"\uE721"
                          : a.action == Programs          ? (all ? L"\uE72B" : L"\uE76C")
@@ -441,11 +556,10 @@ void draw(HDC dc) {
       label(dc, {x, r.top, x + size, r.bottom}, g, RGB(48, 106, 161), glyph, true);
     } else if (auto h = icon(a.item, large))
       DrawIconEx(dc, x, middle - size / 2, h, size, size, 0, nullptr, DI_NORMAL);
-    r.left = x + size + px(large ? 9 : 6);
-    if (a.action == Launch && a.item.type == 0 && (!home || all) &&
-        pins::findPath(a.item.path) >= 0) {
+    r.left = x + size + px(compactApp ? 5 : large ? 9 : 6);
+    if (places::showsPin(a)) {
       label(dc, {r.right - px(23), r.top, r.right, r.bottom}, L"\uE718", blue, glyph, true);
-      r.right -= px(22);
+      r.right = places::arrowRight(a);
     }
     if (places::appRow(i)) {
       label(dc, {r.right - px(24), r.top, r.right, r.bottom}, L"\uE76C", ink, glyph, true);
@@ -472,6 +586,8 @@ void position() {
   if (positioning)
     return;
   positioning = true;
+  if (panel::active())
+    panel::close();
   POINT cursor{};
   if (!appearance::current.primary)
     GetCursorPos(&cursor);
@@ -481,10 +597,11 @@ void position() {
   UINT dx = GetDpiForWindow(win), dy = dx;
   if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dx, &dy)))
     dx = GetDpiForWindow(win);
-  int next = fitDpi(info.rcWork, dx);
+  auto anchor = integration::anchor(monitor, info);
+  int next = fitDpi(anchor.area, dx);
   if (next != dpi)
     scale(next);
-  RECT r = placement(info.rcWork, dx);
+  RECT r = placement(anchor.area, dx, anchor.detected, anchor.startX);
   SetWindowPos(win, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
                SWP_NOACTIVATE);
   positioning = false;
@@ -497,9 +614,13 @@ void scale(int next) {
     cache.clear();
   }
   dpi = next;
-  for (auto f : {normal, captionFont, glyph})
+  for (auto f : {normal, captionFont, glyph, menuFont})
     if (f)
       DeleteObject(f);
+  NONCLIENTMETRICSW metrics{sizeof(metrics)};
+  menuFont = SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)
+                 ? CreateFontIndirectW(&metrics.lfMenuFont)
+                 : nullptr;
   normal = font(13);
   captionFont = font(12);
   glyph = font(13, L"Segoe Fluent Icons");
@@ -507,17 +628,32 @@ void scale(int next) {
   MoveWindow(edit, px(38), px(431), px(204), px(17), TRUE);
   layout();
 }
-void openMenu() {
+void openMenu(bool fromShellInput = false) {
+  auto previous = GetForegroundWindow();
   position();
   SetWindowTextW(edit, L"");
   change();
   ShowWindow(win, SW_SHOW);
   SetForegroundWindow(win);
+  // A hook notification does not itself deliver input to our window.
+  // Retry only for an explicit shell activation with unchanged foreground.
+  if (fromShellInput && previous && previous != win && GetForegroundWindow() == previous &&
+      !IsHungAppWindow(previous)) {
+    DWORD source = GetCurrentThreadId(), target = GetWindowThreadProcessId(previous, nullptr);
+    if (target && source != target && AttachThreadInput(source, target, TRUE)) {
+      SetForegroundWindow(win);
+      AttachThreadInput(source, target, FALSE);
+    }
+  }
   SetFocus(edit);
+  integration::reveal();
   UpdateWindow(win);
 }
-void hide() { ShowWindow(win, SW_HIDE); }
-void run(const wstring &target, const wchar_t *args = nullptr) {
+void hide() {
+  integration::releaseBar();
+  ShowWindow(win, SW_HIDE);
+}
+void run(const wstring &target, const wchar_t *args) {
   if (bench || target.empty())
     return;
   hide();
@@ -535,11 +671,10 @@ void launchItem(const Item &a) {
   if (FAILED(catalog::launch(a)))
     run(a.path);
 }
-#include "documents.h"
 #include "place_editor.h"
+int hit(LPARAM l);
 #include "flyouts.h"
 #include "shortcuts.h"
-#include "integration.h"
 #include "preferences.h"
 void power() {
   modal = true;
@@ -565,15 +700,31 @@ void power() {
   }
   modal = false;
 }
+namespace programs {
+void toggle(int index);
+}
 void activate(int i) {
   if (i < 0 || i >= int(rows.size()) || bench)
     return;
   auto row = rows[i];
   switch (row.action) {
+  case ProgramFolder:
+    programs::toggle(programs::first + i);
+    break;
+  case PanelClose:
+    panel::close();
+    break;
+  case PanelMore:
+    if (panel::view.global)
+      run(folder(FOLDERID_Recent));
+    else
+      places::pickDoc(panel::view.app.path);
+    break;
   case Clear:
     SetWindowTextW(edit, L"");
     break;
   case Programs:
+    programs::reset();
     places::resetView();
     all = !all;
     page = 0;
@@ -637,7 +788,121 @@ int hit(LPARAM l) {
   return -1;
 }
 #include "menu_actions.h"
+namespace programs {
+void scrollTo(int pos, int selected = -1) {
+  int next = clamp(pos, 0, limit());
+  if (next == first && selected < 0)
+    return;
+  places::watch(-1, 0);
+  if (panel::active())
+    panel::close();
+  first = next;
+  hover = -1;
+  layout();
+  if (selected >= 0)
+    sel = selected - first;
+  repaint();
+}
+void toggle(int index) {
+  if (!visible() || index < 0 || index >= int(entries.size()) || entries[index].item.type != 2)
+    return;
+  auto path = entries[index].item.path;
+  bool opening = expanded.insert(path).second;
+  if (!opening)
+    expanded.erase(path);
+  places::stopHover();
+  if (panel::active())
+    panel::close();
+  rebuild();
+  int pos = first;
+  if (opening) {
+    // Reveal the newly expanded children without scrolling their parent away.
+    int last = index;
+    while (last + 1 < int(entries.size()) && last + 1 < index + count &&
+           entries[last + 1].depth > entries[index].depth)
+      ++last;
+    pos = max(first, last - count + 1);
+  }
+  scrollTo(pos, index);
+}
+bool key(WPARAM k) {
+  if (!visible() || entries.empty() || grip >= 0)
+    return false;
+  int current = first + sel, last = int(entries.size()) - 1;
+  int target = current;
+  if (k == VK_HOME)
+    target = 0;
+  else if (k == VK_END)
+    target = last;
+  else if (rows[sel].action != Launch && rows[sel].action != ProgramFolder)
+    return false;
+  else if (k == VK_LEFT || k == VK_RIGHT) {
+    auto &entry = entries[current];
+    if (entry.item.type == 2 && expanded.contains(entry.item.path) == (k == VK_LEFT)) {
+      toggle(current);
+      return true;
+    }
+    if (k == VK_LEFT && entry.parent >= 0)
+      target = entry.parent;
+    else if (k == VK_RIGHT && entry.item.type == 2 && current < last)
+      target = current + 1;
+    else
+      return false;
+  } else if (k == VK_PRIOR || k == VK_NEXT)
+    target = clamp(current + (k == VK_PRIOR ? -count : count), 0, last);
+  else if (k == VK_DOWN && current < last)
+    ++target;
+  else if (k == VK_UP && current > 0)
+    --target;
+  else
+    return false;
+  int pos =
+      (k == VK_NEXT || k == VK_PRIOR) ? target - sel : clamp(first, target - count + 1, target);
+  scrollTo(pos, target);
+  return true;
+}
+bool beginScroll(LPARAM l) {
+  POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+  auto bar = track();
+  if (!visible() || !limit() || !PtInRect(&bar, p))
+    return false;
+  SetFocus(edit);
+  auto t = thumb();
+  if (p.y < t.top || p.y >= t.bottom)
+    scrollTo(first + (p.y < t.top ? -count : count));
+  else {
+    grip = p.y - t.top;
+    SetCapture(win);
+    repaint();
+  }
+  return true;
+}
+void drag(int y) {
+  auto bar = track(), t = thumb();
+  int travel = (bar.bottom - bar.top) - (t.bottom - t.top);
+  if (travel > 0)
+    scrollTo(MulDiv(y - grip - bar.top, limit(), travel));
+}
+void roll(int delta) {
+  UINT lines = 3;
+  SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+  wheel += delta * int(min(lines, UINT(count)));
+  scrollTo(first - wheel / WHEEL_DELTA);
+  wheel %= WHEEL_DELTA;
+}
+} // namespace programs
 LRESULT CALLBACK editProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  // The EDIT control receives Shift+F10 as a system key on some layouts.
+  if ((msg == WM_CONTEXTMENU && l == -1) ||
+      ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) &&
+       (w == VK_APPS || (w == VK_F10 && GetKeyState(VK_SHIFT) < 0)))) {
+    if (!dragging && pressed < 0 && sel >= 0 && sel < int(rows.size())) {
+      POINT p{rows[sel].r.left + px(40), rows[sel].r.bottom};
+      ClientToScreen(win, &p);
+      contextMenu(sel, p);
+    }
+    return 0;
+  }
   if (msg == WM_KEYDOWN) {
     if (dragging || pressed >= 0) {
       cancelDrag();
@@ -649,18 +914,16 @@ LRESULT CALLBACK editProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_
       appearance::show();
       return 0;
     }
+    if (panel::key(w))
+      return 0;
+    if (programs::key(w))
+      return 0;
     if (w == VK_RIGHT && places::hasMenu(sel)) {
       places::go(sel);
       return 0;
     }
     if (w == VK_F2 && rows[sel].action == Launch) {
       shortcuts::rename(rows[sel].item);
-      return 0;
-    }
-    if (w == VK_APPS || (w == VK_F10 && GetKeyState(VK_SHIFT) < 0)) {
-      POINT p{rows[sel].r.left + px(40), rows[sel].r.bottom};
-      ClientToScreen(win, &p);
-      contextMenu(sel, p);
       return 0;
     }
     if ((w == VK_UP || w == VK_DOWN) && GetKeyState(VK_CONTROL) < 0 && homeSlot(sel)) {
@@ -689,7 +952,7 @@ LRESULT CALLBACK editProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_
       return 0;
     }
   }
-  if (msg == WM_CHAR && (w == 13 || w == 27 || w == 9))
+  if (msg == WM_CHAR && (w == 13 || w == 27 || w == 9 || (panel::active() && w == 16)))
     return 0;
   return DefSubclassProc(h, msg, w, l);
 }
@@ -755,7 +1018,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       BITMAPINFO info{};
       auto &hdr = info.bmiHeader;
       hdr.biSize = sizeof(hdr);
-      hdr.biWidth = px(W);
+      hdr.biWidth = px(panel::width);
       hdr.biHeight = -px(H);
       hdr.biPlanes = 1;
       hdr.biBitCount = 32;
@@ -764,14 +1027,14 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                       ? CreateDIBSection(out, &info, DIB_RGB_COLORS, &bits, nullptr, 0)
                       : nullptr;
       if (!b)
-        b = CreateCompatibleBitmap(out, px(W), px(H));
+        b = CreateCompatibleBitmap(out, px(panel::width), px(H));
       auto old = SelectObject(dc, b);
       draw(dc);
       if (bits) {
         GdiFlush();
-        appearance::composite(static_cast<DWORD *>(bits), px(W), px(H), query.empty());
+        appearance::composite(static_cast<DWORD *>(bits), px(panel::width), px(H), query.empty());
       }
-      BitBlt(out, 0, 0, px(W), px(H), dc, 0, 0, SRCCOPY);
+      BitBlt(out, 0, 0, px(panel::width), px(H), dc, 0, 0, SRCCOPY);
       SelectObject(dc, old);
       DeleteObject(b);
       DeleteDC(dc);
@@ -812,14 +1075,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (IsWindowVisible(h))
       hide();
     else
-      openMenu();
+      openMenu(w == integration::winSource || w == integration::buttonSource);
+    integration::stats.record(w);
     return 0;
   case WM_APP + 5:
     openMenu();
     return 0;
   case WM_ACTIVATE:
     if (!bench && !modal && LOWORD(w) == WA_INACTIVE)
-      ShowWindow(h, SW_HIDE);
+      hide();
     return 0;
   case WM_COMMAND:
     if (edit && HWND(l) == edit && HIWORD(w) == EN_CHANGE)
@@ -831,7 +1095,20 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (places::active)
       places::active->populate(HMENU(w));
     return 0;
+  case WM_APP + 8:
+    if (IsWindowVisible(h) && pressed < 0 && places::underPointer() == int(w))
+      places::go(int(w));
+    return 0;
   case WM_TIMER:
+    if (w == 9 && integration::trial) {
+      integration::stats.verify();
+      return 0;
+    }
+    if (w == 7) {
+      if (places::active)
+        places::active->trackSwitch();
+      return 0;
+    }
     if (w == 6) {
       KillTimer(h, 6);
       int i = places::hoverTarget;
@@ -849,7 +1126,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         KillTimer(h, 3);
         return 0;
       }
-      if (!modal && pressed < 0 &&
+      if (!modal && !panel::active() && pressed < 0 &&
           catalog::job.wait_for(chrono::seconds(0)) == future_status::ready) {
         KillTimer(h, 3);
         catalog::merge();
@@ -869,6 +1146,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return 0;
   case WM_MOUSEMOVE: {
+    if (programs::grip >= 0) {
+      programs::drag(GET_Y_LPARAM(l));
+      return 0;
+    }
     trackDrag(l);
     int i = hit(l);
     places::watch(i, GET_X_LPARAM(l));
@@ -891,10 +1172,28 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     shortcuts::dropped(HDROP(w));
     return 0;
   case WM_LBUTTONDOWN:
+    if (programs::beginScroll(l))
+      return 0;
     if (!bench || smoke)
       beginClick(l);
     return 0;
   case WM_LBUTTONUP:
+    if (programs::grip >= 0) {
+      programs::grip = -1;
+      ReleaseCapture();
+      repaint();
+      return 0;
+    }
+    if (pressed >= 0 && panel::isDoc(pressed) && pressed == hit(l) &&
+        (panel::pinAt(pressed, pointerStart.x) || panel::pinAt(pressed, GET_X_LPARAM(l)))) {
+      int i = pressed;
+      bool pin = panel::pinAt(i, pointerStart.x) && panel::pinAt(i, GET_X_LPARAM(l)) &&
+                 pressedPath == rows[i].item.path;
+      cancelDrag();
+      if (pin)
+        panel::toggle(i);
+      return 0;
+    }
     if (pressed >= 0 && !dragging && pressed == hit(l) &&
         places::arrowAt(pressed, GET_X_LPARAM(l))) {
       int i = pressed;
@@ -905,6 +1204,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   case WM_CAPTURECHANGED:
   case WM_CANCELMODE:
+    programs::grip = -1;
     cancelDrag();
     return 0;
   case WM_RBUTTONUP: {
@@ -913,8 +1213,20 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     contextMenu(hit(l), p);
     return 0;
   }
-  case WM_MOUSEWHEEL:
-    if (all) {
+  case WM_MOUSEWHEEL: {
+    POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    ScreenToClient(h, &p);
+    if (panel::active() && p.x >= px(260)) {
+      if (pressed < 0) {
+        auto &v = panel::view;
+        v.wheel += GET_WHEEL_DELTA_WPARAM(w) * 3;
+        panel::scroll(v.start - v.wheel / WHEEL_DELTA);
+        v.wheel %= WHEEL_DELTA;
+      }
+    } else if (programs::visible()) {
+      if (programs::grip < 0 && pressed < 0)
+        programs::roll(GET_WHEEL_DELTA_WPARAM(w));
+    } else if (all) {
       int n = page + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1);
       if (n >= 0 && n * 10 < int(places::listing().size())) {
         page = n;
@@ -922,7 +1234,16 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
     }
     return 0;
+  }
+  case WM_CLOSE:
+    integration::releaseBar();
+    break;
+  case WM_SHOWWINDOW:
+    if (!w)
+      integration::releaseBar();
+    break;
   case WM_DESTROY:
+    integration::releaseBar();
     integration::stop();
     if (tray.hIcon) {
       Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -938,6 +1259,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 #include "bench.h"
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  integration::trial = wstring(cmd) == L"--test-input";
   smoke = wstring(cmd) == L"--smoke";
   bench = wstring(cmd) == L"--bench";
   auto cls = bench ? L"CoShell.Benchmark"
@@ -970,7 +1292,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     CoUninitialize();
     return launched ? 0 : 5;
   }
-  INITCOMMONCONTROLSEX init{sizeof(init), ICC_STANDARD_CLASSES};
+  INITCOMMONCONTROLSEX init{sizeof(init), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
   InitCommonControlsEx(&init);
   WNDCLASSW wc{};
   wc.lpfnWndProc = proc;
@@ -1033,6 +1355,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   hot = RegisterHotKey(win, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE) != 0;
   bool trayReady = !bench && addTray();
   integration::apply();
+  if (integration::trial)
+    integration::stats.begin();
   if (!hot && !bench && wstring(cmd) != L"--smoke")
     MessageBoxW(win, L"Ctrl + Alt + 空格已被占用，可再次运行 CoShell.exe 唤起菜单。", L"CoShell",
                 MB_ICONINFORMATION);
@@ -1042,24 +1366,36 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     SetTimer(win, 3, 40, nullptr);
   if (wstring(cmd) == L"--settings")
     PostMessageW(win, WM_APP + 7, 0, 0);
-  else
+  else if (!integration::trial)
     openMenu();
   int result = 0;
   if (smoke) {
     bench = true;
     pump();
-    bool ok = IsWindowVisible(win) && GetFocus() == edit && hot && trayReady;
-    ok = pinSmoke() && ok;
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    ofstream report(fs::path(exe).parent_path() / "smoke.txt");
+    bool ok = true;
+    auto check = [&](const char *name, bool passed) {
+      report << name << " " << passed << endl;
+      ok &= passed;
+    };
+    check("visible", IsWindowVisible(win));
+    check("focus", GetFocus() == edit);
+    check("hotkey", hot);
+    check("tray", trayReady);
+    check("no_hooks", !integration::mouse && !integration::keyboard);
+    check("pins", pinSmoke());
     SetWindowTextW(edit, L"aa");
     pump();
     SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
-    ok = ok && !IsWindowVisible(win);
+    check("escape", !IsWindowVisible(win));
     SendMessageW(win, WM_HOTKEY, 1, 0);
     pump();
-    ok = ok && IsWindowVisible(win) && query.empty() && GetFocus() == edit;
+    check("reopen", IsWindowVisible(win) && query.empty() && GetFocus() == edit);
     bench = false;
     SendMessageW(win, WM_ACTIVATE, WA_INACTIVE, 0);
-    ok = ok && !IsWindowVisible(win);
+    check("deactivate", !IsWindowVisible(win));
     result = ok ? 0 : 4;
     DestroyWindow(win);
   } else if (bench) {
@@ -1075,7 +1411,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   for (auto &[k, h] : cache)
     if (h)
       DestroyIcon(h);
-  for (auto f : {normal, captionFont, glyph})
+  for (auto f : {normal, captionFont, glyph, menuFont})
     DeleteObject(f);
   CoUninitialize();
   return result;

@@ -65,7 +65,7 @@ void importFiles(vector<wstring> paths) {
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"首页已满，选择要替换的程序");
     int i = 0;
     for (auto &v : next)
-      AppendMenuW(m, MF_STRING, ++i, documents::escaped(v.name).c_str());
+      AppendMenuW(m, MF_STRING, ++i, documents::menuTitle(v.name).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 99, L"仅加入所有程序");
     POINT pt{};

@@ -9,7 +9,8 @@ void populate(HWND h) {
     if (colors[i] == pending.tint)
       color = i;
   SendDlgItemMessageW(h, 111, CB_SETCURSEL, color, 0);
-  SendDlgItemMessageW(h, 113, CB_SETCURSEL, (pending.opacity - 60) / 10, 0);
+  SendDlgItemMessageW(h, 113, TBM_SETPOS, TRUE, 100 - pending.opacity);
+  SetDlgItemTextW(h, 125, (to_wstring(100 - pending.opacity) + L"%").c_str());
   SendDlgItemMessageW(h, 119, CB_SETCURSEL, pending.primary, 0);
   bool flags[] = {pending.acrylic, pending.settings, pending.files, pending.pinyin, pending.boost};
   for (int i = 0; i < 5; ++i)
@@ -29,8 +30,8 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto add = [&](int id, LPCWSTR v) { SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, LPARAM(v)); };
     for (auto v : {L"浅紫", L"雾灰", L"冰蓝", L"自定义"})
       add(111, v);
-    for (auto v : {L"60%", L"70%", L"80%", L"90%", L"100%"})
-      add(113, v);
+    SendDlgItemMessageW(h, 113, TBM_SETRANGE, TRUE, MAKELPARAM(0, appearance::maxTransparency));
+    SendDlgItemMessageW(h, 113, TBM_SETPAGESIZE, 0, 5);
     add(119, L"跟随鼠标所在显示器");
     add(119, L"始终在主显示器");
     populate(h);
@@ -53,6 +54,12 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     label(dc, r,
           to_wstring(apps.size()) + L" 个程序  ·  " + to_wstring(settings.size()) + L" 项设置",
           RGB(61, 66, 88), (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
+    return TRUE;
+  }
+  if (m == WM_HSCROLL && HWND(l) == GetDlgItem(h, 113)) {
+    int value = int(SendDlgItemMessageW(h, 113, TBM_GETPOS, 0, 0));
+    pending.opacity = 100 - value;
+    SetDlgItemTextW(h, 125, (to_wstring(value) + L"%").c_str());
     return TRUE;
   }
   if (m == WM_CLOSE) {
@@ -102,17 +109,12 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (ChooseColorW(&c))
         pending.tint = c.rgbResult;
     }
-  } else if (id == 113 && HIWORD(w) == CBN_SELCHANGE) {
-    pending.opacity = 60 + 10 * int(SendDlgItemMessageW(h, 113, CB_GETCURSEL, 0, 0));
-    pending.acrylic = pending.opacity < 100;
   } else if (id == 119 && HIWORD(w) == CBN_SELCHANGE) {
     pending.primary = SendDlgItemMessageW(h, 119, CB_GETCURSEL, 0, 0) == 1;
   } else if (id >= 114 && id <= 118 && HIWORD(w) == BN_CLICKED) {
     bool *flags[] = {&pending.acrylic, &pending.settings, &pending.files, &pending.pinyin,
                      &pending.boost};
     *flags[id - 114] = IsDlgButtonChecked(h, id) == BST_CHECKED;
-    if (id == 114 && pending.acrylic && pending.opacity == 100)
-      pending.opacity = 80;
   } else
     return FALSE;
   populate(h);

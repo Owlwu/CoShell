@@ -1,0 +1,22 @@
+first_paint_ms 169.197 first_flush_ms 170.242 index_ms 7.990 acrylic 1 opacity 80 apps 152 dpi 144 hotkey 1 mtool_loaded 0 sab_loaded 0
+reopen_paint_ms n 20 median 12.927 p95 13.729 max 14.049
+reopen_flush_ms n 20 median 16.434 p95 16.701 max 16.707
+query a hits 10 files 4 connected 1 bg ffffff pass 1
+query aa hits 5 files 4 connected 1 bg ffffff pass 1
+query settings hits 2 files 0 connected 1 bg ffffff pass 1
+query sz hits 5 files 3 connected 1 bg ffffff pass 1
+query she zhi hits 2 files 0 connected 1 bg ffffff pass 1
+query kzmb hits 1 files 0 connected 1 bg ffffff pass 1
+query CoShell.exe hits 3 files 3 connected 1 bg ffffff pass 1
+query zzz_u93xNoMatch71xq hits 0 files 0 connected 1 bg ffffff pass 1
+minimum_light_samples_per_100 94
+local_paint_ms n 48 median 1.603 p95 1.898 max 26.770
+everything_request_to_paint_ms n 48 median 19.393 p95 21.659 max 27.414
+including_debounce_ms n 48 median 71.410 p95 76.454 max 76.892
+theme opacity 100 active 0 outer_bgr f3f1f1 pane_bgr ffffff pass 1
+theme opacity 60 active 1 outer_bgr 999999 pane_bgr ffffff pass 1
+theme opacity 70 active 1 outer_bgr b1a699 pane_bgr ffffff pass 1
+theme opacity 90 active 1 outer_bgr aeabac pane_bgr ffffff pass 1
+theme opacity 80 active 1 outer_bgr c9b8bc pane_bgr ffffff pass 1
+ranking_fixtures 1 theme_roundtrip 1
+hidden_idle_ms 3019.059 cpu_ms 0.000 working_set_MiB 33.305 private_commit_MiB 6.820 errors 0

@@ -1,0 +1,210 @@
+#pragma once
+int pressed = -1, drop = -1;
+bool dragging = false;
+POINT pointerStart{};
+wstring pressedPath;
+bool homeSlot(int i) { return query.empty() && !all && i >= 0 && i < int(pins::entries.size()); }
+void cancelDrag() {
+  pressed = drop = -1;
+  dragging = false;
+  pressedPath.clear();
+  if (GetCapture() == win)
+    ReleaseCapture();
+  repaint();
+}
+void applyPins(bool success, int focus) {
+  if (!success) {
+    modal = true;
+    MessageBoxW(win, L"无法保存固定列表。请检查本地应用数据目录的写入权限。", L"CoShell",
+                MB_ICONWARNING);
+    modal = false;
+    return;
+  }
+  refresh();
+  if (homeSlot(focus))
+    sel = focus;
+  SetFocus(edit);
+}
+void beginClick(LPARAM l) {
+  SetFocus(edit);
+  pressed = hit(l);
+  if (pressed < 0)
+    return;
+  pointerStart = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+  pressedPath = rows[pressed].item.path;
+  SetCapture(win);
+}
+void trackDrag(LPARAM l) {
+  if (!homeSlot(pressed) || GetCapture() != win)
+    return;
+  if (!dragging && abs(GET_X_LPARAM(l) - pointerStart.x) < px(5) &&
+      abs(GET_Y_LPARAM(l) - pointerStart.y) < px(5))
+    return;
+  dragging = true;
+  int i = hit(l);
+  drop = homeSlot(i) ? i : -1;
+  SetCursor(LoadCursorW(nullptr, drop < 0 ? IDC_NO : IDC_SIZEALL));
+  repaint();
+}
+void finishClick(LPARAM l) {
+  int from = pressed, to = hit(l);
+  bool moved = dragging;
+  bool valid = from >= 0 && from < int(rows.size()) && pressedPath == rows[from].item.path;
+  cancelDrag();
+  if (!valid)
+    return;
+  if (moved) {
+    if (homeSlot(from) && homeSlot(to) && from != to)
+      applyPins(pins::moveItem(from, to), to);
+  } else if (from == to)
+    activate(from);
+}
+void pinCommand(int id, const Item &item) {
+  auto next = pins::entries;
+  int index = pins::findPath(item.path);
+  if (id == 2 && index >= 0)
+    next.erase(next.begin() + index);
+  else if (id == 3 || id == 4) {
+    int target = index + (id == 3 ? -1 : 1);
+    applyPins(pins::moveItem(index, target), target);
+    return;
+  } else if (id == 5 && index < 0)
+    next.push_back(item);
+  else if (index < 0 && id >= 100 && id < 100 + int(next.size()))
+    next[id - 100] = item;
+  else
+    return;
+  applyPins(pins::save(next), min(index, int(next.size()) - 1));
+}
+
+void contextMenu(int i, POINT pt) {
+  if (bench || i < 0 || i >= int(rows.size()) || rows[i].action != Launch)
+    return;
+  auto item = rows[i].item;
+  if (item.type == 1)
+    return;
+  auto next = pins::entries;
+  int index = pins::findPath(item.path);
+  HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING, 1, L"打开");
+  bool packaged = catalog::packaged(item);
+  if (!packaged && (item.type == 0 || lower(fs::path(item.path).extension().wstring()) == L".exe"))
+    AppendMenuW(menu, MF_STRING, 7, L"以管理员身份运行");
+  vector<Item> recent, frequent;
+  if (item.type == 0) {
+    AppendMenuW(menu, MF_STRING, 9, L"重命名\tF2");
+    if (library::external(item))
+      AppendMenuW(menu, MF_STRING, 11, L"从 CoShell 移除（保留文件）");
+    if (places::current.recent)
+      recent = documents::jumps(item, ADLT_RECENT);
+    if (places::current.frequent)
+      frequent = documents::jumps(item, ADLT_FREQUENT);
+    if (!recent.empty())
+      AppendMenuW(menu, MF_POPUP, UINT_PTR(documents::menu(recent, 200)), L"最近打开");
+    if (!frequent.empty())
+      AppendMenuW(menu, MF_POPUP, UINT_PTR(documents::menu(frequent, 300)), L"经常打开");
+    if (index >= 0) {
+      AppendMenuW(menu, MF_STRING, 2, L"取消固定");
+      if (homeSlot(i)) {
+        if (index > 0)
+          AppendMenuW(menu, MF_STRING, 3, L"上移\tCtrl + ↑");
+        if (index + 1 < int(next.size()))
+          AppendMenuW(menu, MF_STRING, 4, L"下移\tCtrl + ↓");
+      }
+    } else if (next.size() < pins::limit)
+      AppendMenuW(menu, MF_STRING, 5, L"固定到首页");
+    else {
+      auto replaceMenu = CreatePopupMenu();
+      for (int j = 0; j < int(next.size()); ++j) {
+        auto s = to_wstring(j + 1) + L"   " + next[j].name;
+        AppendMenuW(replaceMenu, MF_STRING, 100 + j, s.c_str());
+      }
+      AppendMenuW(menu, MF_POPUP, UINT_PTR(replaceMenu), L"替换首页固定项");
+    }
+  }
+  if (item.type == 3) {
+    auto files = places::docsFor();
+    auto found = find_if(files.begin(), files.end(), [&](auto &v) { return v.path == item.path; });
+    AppendMenuW(menu, MF_STRING, 12, found == files.end() ? L"固定到固定项目" : L"取消固定此文档");
+  }
+  if (!packaged) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 10, L"复制路径");
+    AppendMenuW(menu, MF_STRING, 6, L"打开所在位置");
+    AppendMenuW(menu, MF_STRING, 8, L"属性");
+  }
+  modal = true;
+  int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, win, nullptr);
+  DestroyMenu(menu);
+  modal = false;
+  if (!id)
+    return;
+  if (id == 12) {
+    wstring owner;
+    for (auto &[app, files] : places::favorites)
+      if (find(files.begin(), files.end(), item.path) != files.end()) {
+        owner = app;
+        break;
+      }
+    places::pinDoc(owner, item.path);
+    if (places::expanded) {
+      places::inlineList = pins::entries;
+      auto files = places::docsFor();
+      places::inlineList.insert(places::inlineList.end(), files.begin(), files.end());
+      page = 0;
+      refresh();
+    }
+    return;
+  }
+  if (id == 11) {
+    if (!library::forget(item))
+      MessageBoxW(win, L"无法保存程序目录。", L"CoShell", MB_ICONWARNING);
+    page = min(page, max(0, (int(apps.size()) - 1) / 10));
+    refresh();
+    return;
+  }
+  if (id == 9) {
+    shortcuts::rename(item);
+    return;
+  }
+  if (id == 10) {
+    documents::copyPath(item.path);
+    return;
+  }
+  if (id >= 200 && id < 200 + int(recent.size())) {
+    run(recent[id - 200].path);
+    return;
+  }
+  if (id >= 300 && id < 300 + int(frequent.size())) {
+    run(frequent[id - 300].path);
+    return;
+  }
+  if (id == 1) {
+    launchItem(item);
+    return;
+  }
+  if ((id == 7 || id == 8) && !packaged) {
+    hide();
+    SHELLEXECUTEINFOW info{sizeof(info)};
+    info.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = id == 7 ? L"runas" : L"properties";
+    info.lpFile = item.path.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&info) && GetLastError() != ERROR_CANCELLED)
+      MessageBoxW(nullptr, L"此项目不支持所选操作。", L"CoShell", MB_ICONINFORMATION);
+    return;
+  }
+  if (id == 6) {
+    auto pidl = ILCreateFromPathW(item.path.c_str());
+    if (pidl) {
+      hide();
+      auto hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+      ILFree(pidl);
+      if (SUCCEEDED(hr))
+        return;
+    }
+    run(fs::path(item.path).parent_path().wstring());
+    return;
+  }
+  pinCommand(id, item);
+}

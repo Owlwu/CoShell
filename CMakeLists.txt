@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.24)
+project(CoShell LANGUAGES CXX)
+add_executable(CoShell WIN32 main.cpp settings.rc)
+target_compile_features(CoShell PRIVATE cxx_std_20)
+target_compile_definitions(CoShell PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(CoShell PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")
+target_link_libraries(CoShell PRIVATE comctl32 shell32 ole32 user32 gdi32 dwmapi psapi uuid comdlg32 advapi32 shcore propsys)
+set_property(TARGET CoShell PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

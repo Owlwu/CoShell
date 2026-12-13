@@ -1,0 +1,12 @@
+first_paint_ms 180.518 first_flush_ms 184.078 index_ms 7.199 apps 152 dpi 144 hotkey 1 mtool_loaded 0 sab_loaded 0
+reopen_paint_ms n 20 median 11.423 p95 12.438 max 12.723
+reopen_flush_ms n 20 median 16.449 p95 17.043 max 17.099
+query a hits 10 files 4 connected 1 bg ffffff pass 1
+query aa hits 4 files 4 connected 1 bg ffffff pass 1
+query settings hits 2 files 0 connected 1 bg ffffff pass 1
+query CoShell.exe hits 2 files 2 connected 1 bg ffffff pass 1
+query zzz_u93xNoMatch71xq hits 0 files 0 connected 1 bg ffffff pass 1
+local_paint_ms n 30 median 1.209 p95 1.771 max 26.846
+everything_request_to_paint_ms n 30 median 17.233 p95 22.021 max 23.039
+including_debounce_ms n 30 median 61.641 p95 76.053 max 77.057
+hidden_idle_ms 3086.162 cpu_ms 0.000 working_set_MiB 35.402 private_commit_MiB 7.191 errors 0

@@ -1,10 +1,10 @@
 # CoShell 开发交接 · 2026-12-14
 
-项目根目录为 `E:\WorkSpace\coshell`。新会话先看本页，再读 [使用说明](README.md) 和 [测试记录](BENCHMARKS.md)。源码和文档已纳入 Git，接手时先运行 git status 查看本地更改。build 和 out 被忽略，构建不会自动更新 out。
+接手时先运行 `git status`，再看[使用说明](README.md)和[测试记录](BENCHMARKS.md)。`build` 和 `out` 不纳入 Git。根目录的 `build.ps1` 只生成程序，`installer/build.ps1` 还会生成安装包。
 
-## 当前阶段 · 开始菜单候选版验收
+## 当前阶段 · 1.0.1 全屏交互与升级验收
 
-按[体验验收清单](EXPERIENCE.md)推进。当前进度见第十三轮，远程设置复测通过，仍待物理输入验收。每轮只改一组差异，复测后更新[测试记录](BENCHMARKS.md)。体验验收完成并经用户确认后，再确定下一阶段。
+代码基线为 `7efc0f1`。优先复核从 1.0.0 升级后，管理员游戏前台的 Win 键、任务栏右键和自动隐藏，以及注销再登录后的启动行为。具体步骤见[体验验收清单](EXPERIENCE.md)。
 
 - CoShell 用 C++20、Win32 和 GDI 实现独立双栏菜单。推荐由 StartAllBack 保留任务栏透明、自动隐藏、布局及其他增强，仅关闭其增强开始菜单。保留 MToolBox 的资源管理器背景。用户已确认增强开始菜单关闭，任务栏与资源管理器增强保留。
 - 原问题出现在 StartAllBack 3.9.29 和 MToolBox 2.1.0 共用时，搜索有结果时黑底，空结果时白底。验收要保留背景环境，确保两种状态均为白底，保留拼音和 Everything 搜索。
@@ -12,9 +12,10 @@
 
 ### 交接时的版本与下一步
 
-- `107ee26` 是本轮开发的 Git 基线。下文各轮的八位构建编号均为可执行文件 SHA-256 前缀。目录整理后的 `build\Release\CoShell.exe` 为 `3A9D65C6`，交接时以 `--test-input` 运行。`out\CoShell.exe` 仍为 `0759D7CE`。旧版只读取前 10 个固定项，切换前参见 [README](README.md) 的备份提醒。
-- 首页、所有程序、文档与右键菜单、搜索与设置、入口联动均已实现。最近文档箭头数量与参考不同，需核对应用实际提供的记录。物理输入、任务栏收起、远程截图、多屏及菜单边缘仍需复核。以[验收清单](EXPERIENCE.md)为准，按反馈修复后再评估是否结束本阶段。
-- 下文按时间倒序保留历史测试环境。第八轮的开关状态和预览进程记录仅适用于当轮。未发布到日常版，未配置开机启动或永久入口。
+- 1.0.1 程序和安装包的 SHA-256 前缀分别为 `1B536181` 和 `D92F9111`。这是本次测试产物的标识，重新构建后应重新计算。历史记录中的八位构建编号同样是文件哈希前缀。
+- `integration.h` 的 `revealAutoHideBar()` 仅在显示动画期间临时关联 Explorer 任务栏。`checkBar()` 每 25 毫秒检查一次，在鼠标移入可见任务栏、菜单失焦、任务栏失效或达到 300 毫秒时解除关联。不要用任务栏坐标单独判断是否显示，StartAllBack 收起后可能保留原坐标。
+- 升级前检查 `installer/CoShell.iss` 的 `PreviousHash`。当前只接受已验证的 1.0.0 主程序和原安装账户。升级保留登录任务与配置，失败时尝试还原旧程序。下次发版要更新版本号、旧版哈希和升级提示，并单测升级后卸载。
+- 以下按时间倒序保留历史环境、配置及测试结果。旧记录中的程序路径和运行状态只适用于当轮。
 
 ## 2026-12-14 目录整理 · 3A9D65C6
 
@@ -72,13 +73,13 @@
 
 ## PowerShell 复测
 
-在项目根目录执行。普通实例按窗口类名单实例运行，不同路径也会互相唤起。--safe 仅在新进程初始化时生效。测试会短暂显示窗口。
+在项目根目录执行。先从托盘退出常驻实例，避免快捷键冲突。测试会短暂显示窗口。管理员实例的命令行可能无法从普通 PowerShell 读取。
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name='CoShell.exe'" | Select-Object ProcessId, CommandLine
-Get-Item .\out\CoShell.exe, .\build\Release\CoShell.exe | Select-Object FullName, LastWriteTime
-Start-Process .\out\CoShell.exe -ArgumentList '--exit' -Wait
-Get-Process CoShell -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction Stop
+if (Get-Process CoShell -ErrorAction SilentlyContinue) {
+    throw '请先从托盘退出正在运行的 CoShell'
+}
 .\build.ps1
 $exe = Resolve-Path .\build\Release\CoShell.exe
 foreach ($mode in '--smoke', '--bench') {
@@ -86,10 +87,12 @@ foreach ($mode in '--smoke', '--bench') {
     if ($p.ExitCode -ne 0) { throw "$mode failed ($($p.ExitCode))" }
 }
 Get-Content .\build\Release\bench.txt
-Start-Process .\out\CoShell.exe -ArgumentList '--safe'
+# 如需验证安装包，再执行以下两条命令
+.\installer\build.ps1
+.\installer\test.ps1
 ```
 
-若测试失败，检查退出码与输出，按需用 out 程序 --safe 恢复日常运行。不要在候选进程仍运行时重新链接该 exe。测试快照含本机文件名，避免直接对外分享。
+测试结束后按原使用方式启动安装版或便携版。`--safe` 仅在新进程初始化时生效。内部快照可能包含本机文件名，分享前请检查。安装脚本测试使用隔离目录和测试注册表项，未覆盖真实管理员任务注册和登录。升级测试需另行执行。
 
 ## 代码入口
 
@@ -103,6 +106,8 @@ Start-Process .\out\CoShell.exe -ArgumentList '--safe'
 | [src/documents](src/documents) | `documents.h` 读取最近与常用文档，`doc_panel.h` 管理面板、固定及键盘导航 |
 | [src/search](src/search) | `search.h` 负责拼音与排序，`query.inl` 管理 Everything IPC 和过期回复，`results.h` 绘制匹配结果 |
 | [src/settings](src/settings) | `appearance.h` 保存选项并处理透明合成，`preferences.h` 和 `place_editor.h` 管理两个设置窗口 |
+| [启动与配置](src/settings) | `startup.h` 处理便携版快捷方式和授权，`scheduled.h` 管理安装版登录任务，`installed.h` 选择配置目录并校验文件 |
+| [installer](installer) | `CoShell.iss` 负责安装、升级、回滚和卸载，`build.ps1` 校验打包工具，`test.ps1` 运行隔离测试 |
 | [src/shell](src/shell) | `integration.h` 管理 Win 键、开始按钮和任务栏联动，`tray.inl`、`power.inl`、`launch.inl` 管理托盘、电源和启动 |
 | [src/ui](src/ui) | `drawing.inl`、`icons.inl`、`surface.inl` 和 `portrait.h` 处理绘图、图标、双缓冲与头像 |
 | [resources](resources) | `settings.rc` 定义对话框与控件编号，`CoShell.manifest` 声明 Windows 兼容性 |
@@ -110,7 +115,7 @@ Start-Process .\out\CoShell.exe -ArgumentList '--safe'
 
 ## 持久化和待核对问题
 
-配置位于 `%LOCALAPPDATA%\CoShell\`。appearance.txt 保存外观和常规选项，library.txt 保存导入项与别名，pins.txt 保存首页顺序，places.txt 保存右栏和分组选项，favorites.txt 保存文档所属程序与路径。空所属程序代表全局固定。缺少配置文件时使用默认值，空 pins.txt 表示主动清空首页。
+安装版使用 `%LOCALAPPDATA%\CoShell.Installed`，便携版使用 `%LOCALAPPDATA%\CoShell`。安装版用 `:CoShell.SHA256` 数据流记录配置文件内容校验值。appearance.txt 保存外观和常规选项，library.txt 保存导入项与别名，pins.txt 保存首页顺序，places.txt 保存右栏和分组选项，favorites.txt 保存文档所属程序与路径。空所属程序代表全局固定。缺少配置文件时使用默认值，空 pins.txt 表示主动清空首页。
 
 - favorites.txt 仍使用原有格式。全局和程序归属可独立移除。新固定的最近项目保存文件系统目标，未迁移旧候选版本的历史 .lnk 记录。
 - Windows 提供的最近与常用列表依赖应用支持。应用专属任务、网页和自定义分类依 README 暂不纳入。

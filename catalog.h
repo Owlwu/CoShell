@@ -144,14 +144,14 @@ void moreSettings() {
 } // namespace catalog
 // Fit the whole menu inside the usable monitor area, including negative desktop coordinates.
 int fitDpi(RECT r, int target) {
-  return max(
-      1, min({target, int((r.right - r.left) * 96 / W), int((r.bottom - r.top) * 96 / (H + 2))}));
+  return max(1, min({target, int((r.right - r.left) * 96 / W),
+                     int((r.bottom - r.top) * 96 / (menuHeight() + 7))}));
 }
 RECT placement(RECT r, int target, bool align = false, int startX = 0) {
-  int d = fitDpi(r, target), width = MulDiv(W, d, 96), height = MulDiv(H, d, 96);
+  int d = fitDpi(r, target), width = MulDiv(W, d, 96), height = MulDiv(menuHeight(), d, 96);
   int left = r.left + (r.right - r.left - width) / 2;
   if (align)
-    left = clamp(startX - MulDiv(80, d, 96), int(r.left), int(r.right) - width);
-  int top = max(int(r.top), int(r.bottom - height - MulDiv(2, d, 96)));
+    left = clamp(startX - MulDiv(104, d, 96), int(r.left), int(r.right) - width);
+  int top = max(int(r.top), int(r.bottom - height - MulDiv(7, d, 96)));
   return {left, top, left + width, top + height};
 }

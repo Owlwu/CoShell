@@ -35,11 +35,13 @@ vector<Item> jumps(const Item &a, APPDOCLISTTYPE mode) {
   for (UINT i = 0; i < count && hits.size() < 13; ++i) {
     ComPtr<IShellItem> entry;
     wstring path;
+    SFGAOF attributes = 0;
     if (SUCCEEDED(items->GetAt(i, IID_PPV_ARGS(&entry)))) {
       PWSTR p = nullptr;
       if (SUCCEEDED(entry->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
         path = p;
         CoTaskMemFree(p);
+        entry->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &attributes);
       }
     } else {
       ComPtr<IShellLinkW> link;
@@ -49,10 +51,65 @@ vector<Item> jumps(const Item &a, APPDOCLISTTYPE mode) {
         path = buf;
     }
     auto ext = lower(fs::path(path).extension().wstring());
-    if (!path.empty() && ext != L".exe" && ext != L".lnk" && fs::path(path).is_absolute())
+    if (!path.empty() && ext != L".exe" && ext != L".lnk" && fs::path(path).is_absolute()) {
       hits.push_back({fs::path(path).filename().wstring(), path, L"", 3});
+      hits.back().directory = (attributes & SFGAO_FOLDER) && !(attributes & SFGAO_STREAM);
+    }
   }
   return hits;
+}
+// Probe only the ten home slots on a worker after AppsFolder has merged.
+// Cache availability, never filenames. Opening a list always reads fresh data.
+future<map<wstring, int>> probe;
+ULONGLONG lastProbe = 0;
+int lastMask = 0;
+bool probeAgain = false;
+void requestArrows(bool force = false) {
+  if (smoke || catalog::job.valid())
+    return;
+  int requested = (places::current.recent ? 1 : 0) | (places::current.frequent ? 2 : 0);
+  if (probe.valid()) {
+    probeAgain |= force || requested != lastMask;
+    return;
+  }
+  if (!force && lastMask == requested && GetTickCount64() - lastProbe < 10000)
+    return;
+  bool recent = places::current.recent, frequent = places::current.frequent;
+  if ((!recent && !frequent) || pins::entries.empty())
+    return;
+  lastProbe = GetTickCount64();
+  lastMask = requested;
+  probe = async(launch::async, [items = pins::entries, recent, frequent] {
+    map<wstring, int> result;
+    if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+      for (auto &item : items) {
+        int mask = 0;
+        if (recent && !jumps(item, ADLT_RECENT).empty())
+          mask |= 1;
+        if (frequent && !jumps(item, ADLT_FREQUENT).empty())
+          mask |= 2;
+        result[item.path] = mask;
+      }
+      CoUninitialize();
+    }
+    return result;
+  });
+  SetTimer(win, 10, 50, nullptr);
+}
+void collectArrows() {
+  if (!probe.valid() || probe.wait_for(chrono::seconds(0)) != future_status::ready)
+    return;
+  KillTimer(win, 10);
+  auto result = probe.get();
+  if (probeAgain) {
+    probeAgain = false;
+    requestArrows(true);
+    return;
+  }
+  if (places::available != result) {
+    places::available = move(result);
+    repaint();
+  }
 }
 // The Recent folder owns these shortcuts. Persist only filesystem targets.
 wstring linkTarget(const fs::path &path) {
@@ -108,13 +165,12 @@ int menuTextWidth() {
     width = min(width, max(px(80), int(monitor.rcWork.right - monitor.rcWork.left) / 2 - px(96)));
   return width;
 }
-wstring menuTitle(wstring text) {
+wstring shorten(wstring text, int limit) {
   for (auto &ch : text)
     if (ch < L' ')
       ch = L' ';
   HDC dc = GetDC(win);
   auto old = SelectObject(dc, menuFont ? menuFont : normal);
-  const int limit = menuTextWidth();
   auto fits = [&](const wstring &s) {
     SIZE size{};
     return GetTextExtentPoint32W(dc, s.c_str(), int(s.size()), &size) && size.cx <= limit;
@@ -141,8 +197,9 @@ wstring menuTitle(wstring text) {
   }
   SelectObject(dc, old);
   ReleaseDC(win, dc);
-  return escaped(move(text));
+  return text;
 }
+wstring menuTitle(wstring text) { return escaped(shorten(move(text), menuTextWidth())); }
 HMENU menu(const vector<Item> &list, int first) {
   HMENU m = CreatePopupMenu();
   if (list.empty())

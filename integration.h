@@ -4,6 +4,42 @@ namespace integration {
 HHOOK keyboard = nullptr, mouse = nullptr;
 bool trial = false;
 constexpr WPARAM winSource = 2, buttonSource = 3;
+// Remote control software may use injected events. Only the explicit input
+// trial opts in. Our own mask/release must never re-enter the gesture logic.
+constexpr ULONG_PTR releaseTag = 0x436F536854617055ull;
+bool acceptKey(const KBDLLHOOKSTRUCT &event, bool allowRemote) {
+  if (!(event.flags & LLKHF_INJECTED))
+    return true;
+  return allowRemote && event.dwExtraInfo != releaseTag && !(event.flags & LLKHF_LOWER_IL_INJECTED);
+}
+bool acceptClick(DWORD flags, bool allowRemote) {
+  return !(flags & LLMHF_INJECTED) || (allowRemote && !(flags & LLMHF_LOWER_IL_INJECTED));
+}
+constexpr UINT inputReport = WM_APP + 11;
+struct InputCounts {
+  unsigned winUps = 0, injectedUps = 0, cancelled = 0, sendFailed = 0;
+  unsigned startDown = 0, injectedDown = 0, rejected = 0, releasedOutside = 0;
+  void changed() const {
+    if (trial)
+      PostMessageW(win, inputReport, 0, 0);
+  }
+} counts;
+// A capture utility can inject Escape to dismiss a native popup while
+// Ctrl+4 is still held. Cancel our menu directly to avoid invoking Ctrl+Esc.
+struct PopupShortcut {
+  bool active = false, armed = false;
+  DWORD since = 0;
+  bool cancelMenu(const KBDLLHOOKSTRUCT &key, bool ctrl, bool foreground) {
+    if (!active || (key.flags & LLKHF_UP))
+      return false;
+    bool cancel = armed && foreground && ctrl && key.vkCode == VK_ESCAPE &&
+                  (key.flags & LLKHF_INJECTED) && !(key.flags & LLKHF_LOWER_IL_INJECTED) &&
+                  key.time - since <= 500;
+    armed = foreground && ctrl && key.vkCode == '4' && !(key.flags & LLKHF_ALTDOWN);
+    since = key.time;
+    return cancel;
+  }
+} popupShortcut;
 struct Tap {
   DWORD candidate = 0;
   void cancel() { candidate = 0; }
@@ -32,18 +68,36 @@ bool combo() {
 LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
   if (code == HC_ACTION) {
     auto info = reinterpret_cast<const KBDLLHOOKSTRUCT *>(l);
-    if (!(info->flags & LLKHF_INJECTED)) {
+    if (popupShortcut.active && !(info->flags & LLKHF_UP) &&
+        popupShortcut.cancelMenu(*info, (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0,
+                                 GetForegroundWindow() == win) &&
+        EndMenu())
+      return 1;
+    if (acceptKey(*info, trial)) {
       auto key = info->vkCode;
       if (key == VK_LWIN || key == VK_RWIN) {
         if (event == WM_KEYDOWN || event == WM_SYSKEYDOWN) {
           int other = key == VK_LWIN ? VK_RWIN : VK_LWIN;
           tap.down(key, combo() || (GetAsyncKeyState(other) & 0x8000));
-        } else if ((event == WM_KEYUP || event == WM_SYSKEYUP) && tap.release(key) && !combo()) {
+        } else if (event == WM_KEYUP || event == WM_SYSKEYUP) {
+          if (trial) {
+            ++counts.winUps;
+            counts.injectedUps += (info->flags & LLKHF_INJECTED) != 0;
+          }
+          if (!tap.release(key) || combo()) {
+            if (trial) {
+              ++counts.cancelled;
+              counts.changed();
+            }
+            return CallNextHookEx(nullptr, code, event, l);
+          }
           // Win is already down here. Queue the mask and matching release
           // together so the shell never sees a bare Win-up before the mask.
           INPUT sequence[3]{};
-          for (auto &e : sequence)
+          for (auto &e : sequence) {
             e.type = INPUT_KEYBOARD;
+            e.ki.dwExtraInfo = releaseTag;
+          }
           sequence[0].ki.wVk = sequence[1].ki.wVk = 0xE8;
           sequence[1].ki.dwFlags = KEYEVENTF_KEYUP;
           sequence[2].ki.wVk = WORD(key);
@@ -53,6 +107,10 @@ LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
           if (sent == 3) {
             PostMessageW(win, WM_HOTKEY, winSource, 0);
             return 1;
+          }
+          if (trial) {
+            ++counts.sendFailed;
+            counts.changed();
           }
           // On failure let the original release through.
           if (sent == 1)
@@ -108,6 +166,23 @@ struct Anchor {
   int startX;
   bool detected;
 };
+bool autoHide() {
+  APPBARDATA state{sizeof(state)};
+  return (SHAppBarMessage(ABM_GETSTATE, &state) & ABS_AUTOHIDE) != 0;
+}
+// A sliding bottom bar can leave only a narrow strip on screen. Reserve the
+// final height before revealing it, including monitors with negative origins.
+LONG barTop(RECT screen, RECT bar, bool reserve) {
+  LONG height = bar.bottom - bar.top;
+  if (reserve && bar.bottom > screen.bottom && height > 0 &&
+      height < (screen.bottom - screen.top) / 3)
+    return screen.bottom - height;
+  return bar.top;
+}
+bool barVisible(RECT screen, RECT bar) {
+  return bar.bottom > bar.top && bar.top >= screen.top &&
+         screen.bottom - bar.top >= (bar.bottom - bar.top + 1) / 2;
+}
 Anchor anchor(HMONITOR monitor, const MONITORINFO &info) {
   Anchor result{info.rcWork, 0, false};
   HWND bar = taskbar(monitor);
@@ -116,11 +191,12 @@ Anchor anchor(HMONITOR monitor, const MONITORINFO &info) {
     return result;
   // Some replacement or auto-hidden taskbars do not reserve their full height.
   auto screen = info.rcMonitor;
+  auto top = barTop(screen, bounds, (keyboard || mouse) && autoHide());
   if (bounds.right - bounds.left <= bounds.bottom - bounds.top ||
-      bounds.top < screen.top + (screen.bottom - screen.top) / 2 || bounds.top >= screen.bottom ||
-      bounds.top <= result.area.top)
+      top < screen.top + (screen.bottom - screen.top) / 2 || top >= screen.bottom ||
+      top <= result.area.top)
     return result;
-  result.area.bottom = min(result.area.bottom, bounds.top);
+  result.area.bottom = min(result.area.bottom, top);
   RECT button{};
   auto start = startButton(bar);
   if (start && GetWindowRect(start, &button) && !IsRectEmpty(&button)) {
@@ -147,9 +223,8 @@ void releaseBar() {
 void reveal() {
   if (bench || smoke || !(keyboard || mouse))
     return;
-  APPBARDATA state{sizeof(state)};
   auto bar = taskbar(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST));
-  if (!bar || !(SHAppBarMessage(ABM_GETSTATE, &state) & ABS_AUTOHIDE))
+  if (!bar || !autoHide())
     return;
   if (revealed != bar)
     releaseBar();
@@ -162,14 +237,21 @@ void reveal() {
     PostMessageW(bar, WM_ACTIVATE, WA_ACTIVE, LPARAM(win));
   }
 }
-bool onStart(POINT pt) {
-  HWND bar = taskbar(MonitorFromPoint(pt, MONITOR_DEFAULTTONULL));
+bool onStart(POINT pt, bool *inside = nullptr) {
+  auto monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
+  HWND bar = taskbar(monitor);
   RECT bounds{}, r{};
   if (!bar || !GetWindowRect(bar, &bounds) || !PtInRect(&bounds, pt))
+    return false;
+  MONITORINFO info{sizeof(info)};
+  if (bounds.right - bounds.left > bounds.bottom - bounds.top && GetMonitorInfoW(monitor, &info) &&
+      !barVisible(info.rcMonitor, bounds))
     return false;
   HWND button = startButton(bar);
   if (!button || !GetWindowRect(button, &r) || !PtInRect(&r, pt))
     return false;
+  if (inside)
+    *inside = true;
   HWND top = GetAncestor(WindowFromPoint(pt), GA_ROOT);
   if (top == bar)
     return !cloaked(bar);
@@ -185,6 +267,8 @@ bool onStart(POINT pt) {
 struct TrialStats {
   unsigned winCount = 0, buttonCount = 0, opened = 0, closed = 0, focused = 0, lost = 0, hidden = 0;
   bool hit = false, outside = false;
+  unsigned barShown = 0, barHidden = 0;
+  unsigned lateFocused = 0, lateLost = 0, lateHidden = 0;
   void report() const {
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -192,7 +276,13 @@ struct TrialStats {
     out << "keyboard " << bool(keyboard) << " mouse " << bool(mouse) << " start_hit " << hit
         << " outside_hit " << outside << " hotkey " << hot << "\nwin " << winCount << " button "
         << buttonCount << " opened " << opened << " closed " << closed << " focused " << focused
-        << " lost_focus " << lost << " hidden " << hidden << endl;
+        << " lost_focus " << lost << " hidden " << hidden << " bar_shown " << barShown
+        << " bar_hidden " << barHidden << "\nwin_up " << counts.winUps << " injected_win_up "
+        << counts.injectedUps << " combo_or_cancel " << counts.cancelled << " send_failed "
+        << counts.sendFailed << "\nstart_down " << counts.startDown << " injected_start_down "
+        << counts.injectedDown << " rejected_target " << counts.rejected << " released_outside "
+        << counts.releasedOutside << "\nfocused_1200 " << lateFocused << " lost_1200 " << lateLost
+        << " hidden_1200 " << lateHidden << endl;
   }
   void probe() {
     outside = false;
@@ -213,15 +303,36 @@ struct TrialStats {
       return;
     ++(source == winSource ? winCount : buttonCount);
     KillTimer(win, 9);
+    KillTimer(win, 11);
     if (IsWindowVisible(win)) {
       ++opened;
       SetTimer(win, 9, 300, nullptr);
+      SetTimer(win, 11, 1200, nullptr);
     } else
       ++closed;
     report();
   }
+  void verifyLater() {
+    KillTimer(win, 11);
+    if (!IsWindowVisible(win))
+      ++lateHidden;
+    else if (GetForegroundWindow() == win && GetFocus() == edit)
+      ++lateFocused;
+    else
+      ++lateLost;
+    report();
+  }
   void verify() {
     KillTimer(win, 9);
+    auto monitor = MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST);
+    auto bar = taskbar(monitor);
+    MONITORINFO info{sizeof(info)};
+    RECT bounds{};
+    if (bar && GetMonitorInfoW(monitor, &info) && GetWindowRect(bar, &bounds) && !cloaked(bar) &&
+        barVisible(info.rcMonitor, bounds))
+      ++barShown;
+    else
+      ++barHidden;
     probe();
     if (!IsWindowVisible(win))
       ++hidden;
@@ -236,19 +347,30 @@ bool armed = false;
 LRESULT CALLBACK clicks(int code, WPARAM event, LPARAM l) {
   if (code == HC_ACTION) {
     auto info = reinterpret_cast<const MSLLHOOKSTRUCT *>(l);
-    if (!(info->flags & LLMHF_INJECTED)) {
+    if (acceptClick(info->flags, trial)) {
       if (event == WM_LBUTTONDOWN || event == WM_RBUTTONDOWN || event == WM_MBUTTONDOWN ||
           event == WM_MOUSEWHEEL)
         tap.cancel();
-      if (event == WM_LBUTTONDOWN && mouse && (trial || appearance::current.startButton) &&
-          onStart(info->pt)) {
-        armed = true;
-        return 1;
+      if (event == WM_LBUTTONDOWN && mouse && (trial || appearance::current.startButton)) {
+        bool inside = false;
+        armed = onStart(info->pt, &inside);
+        if (trial && inside) {
+          ++counts.startDown;
+          counts.injectedDown += (info->flags & LLMHF_INJECTED) != 0;
+          counts.rejected += !armed;
+          counts.changed();
+        }
+        if (armed)
+          return 1;
       }
       if (event == WM_LBUTTONUP && armed) {
         armed = false;
         if (onStart(info->pt))
           PostMessageW(win, WM_HOTKEY, buttonSource, 0);
+        else if (trial) {
+          ++counts.releasedOutside;
+          counts.changed();
+        }
         return 1;
       }
     }
@@ -262,6 +384,7 @@ void stop() {
     UnhookWindowsHookEx(keyboard);
   keyboard = mouse = nullptr;
   tap.cancel();
+  popupShortcut = {};
   armed = false;
 }
 void apply() {

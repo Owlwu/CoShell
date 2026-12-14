@@ -14,7 +14,7 @@ struct Editor {
       if (n >= size)
         continue;
       auto &entry = data.items[n];
-      auto title = (n == selected ? L"›  " : L"   ") + documents::escaped(entry.name);
+      auto title = L"  " + documents::escaped(entry.name);
       SetDlgItemTextW(h, 200 + i, title.c_str());
       CheckRadioButton(h, radio, radio + 2, radio + entry.mode);
     }
@@ -77,9 +77,26 @@ INT_PTR CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   if (m == WM_CTLCOLORSTATIC && e && GetDlgCtrlID(HWND(l)) == 200 + e->selected % 10) {
     auto dc = HDC(w);
-    SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
-    SetBkColor(dc, GetSysColor(COLOR_HIGHLIGHT));
-    return INT_PTR(GetSysColorBrush(COLOR_HIGHLIGHT));
+    HIGHCONTRASTW hc{sizeof(hc)};
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0);
+    if (hc.dwFlags & HCF_HIGHCONTRASTON) {
+      SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+      SetBkColor(dc, GetSysColor(COLOR_HIGHLIGHT));
+      return INT_PTR(GetSysColorBrush(COLOR_HIGHLIGHT));
+    }
+    constexpr auto selection = RGB(204, 232, 255);
+    SetTextColor(dc, ink);
+    SetBkColor(dc, selection);
+    SetDCBrushColor(dc, selection);
+    return INT_PTR(GetStockObject(DC_BRUSH));
+  }
+  if (e && m == WM_MOUSEWHEEL) {
+    int next = e->selected + (GET_WHEEL_DELTA_WPARAM(w) > 0 ? -10 : 10);
+    if (next >= 0 && next / 10 * 10 < int(e->data.items.size())) {
+      e->selected = next;
+      e->update(h);
+    }
+    return TRUE;
   }
   if (m != WM_COMMAND || !e)
     return FALSE;

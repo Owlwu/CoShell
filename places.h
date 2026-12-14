@@ -28,8 +28,8 @@ Config defaults() {
     if (fs::is_directory(path, ec))
       add(fs::path(path).filename().wstring(), path, Menu, Custom);
   }
-  add(L"最近项目", folder(FOLDERID_Recent), Menu, RecentList);
-  add(L"固定项目", L"", Menu, PinnedList);
+  add(L"最近项目", folder(FOLDERID_Recent), Hidden, RecentList);
+  add(L"固定项目", L"", Hidden, PinnedList);
   add(L"控制面板", L"shell:ControlPanelFolder", Link);
   add(L"设置", L"ms-settings:", Link, Settings);
   add(L"用户文件夹", folder(FOLDERID_Profile));
@@ -137,7 +137,7 @@ void syncView() {
   inlineList = pins::entries;
   auto files = docsFor();
   inlineList.insert(inlineList.end(), files.begin(), files.end());
-  page = min(page, max(0, (int(inlineList.size()) - 1) / 10));
+  page = min(page, max(0, (int(inlineList.size()) - 1) / pins::limit()));
 }
 void resetView() {
   expanded = false;
@@ -159,8 +159,23 @@ bool appRow(int i) {
   return i >= 0 && i < int(rows.size()) && rows[i].action == Launch && rows[i].item.type == 0 &&
          query.empty() && arrows();
 }
+// Only advertise a flyout when it has content. Explicit keyboard and
+// context-menu commands can still open an empty list to pin its first file.
+map<wstring, int> available;
+bool showArrow(int i) {
+  if (!appRow(i))
+    return false;
+  if (all)
+    return expanded;
+  auto &path = rows[i].item.path;
+  if (current.pinned && favorites.contains(path))
+    return true;
+  auto found = available.find(path);
+  int mask = (current.recent ? 1 : 0) | (current.frequent ? 2 : 0);
+  return found != available.end() && (found->second & mask);
+}
 bool showsPin(const Row &row) {
-  return row.action == Launch && row.item.type == 0 && (!query.empty() || all) &&
+  return row.action == Launch && row.item.type == 0 && (!query.empty() || expanded) &&
          pins::findPath(row.item.path) >= 0;
 }
 int arrowRight(const Row &row) { return row.r.right - (showsPin(row) ? px(22) : 0); }
@@ -170,6 +185,10 @@ void drawRow(HDC dc, const Row &row) {
   auto r = row.r;
   bool arrow = row.item.type == Menu;
   auto text = row.item.name;
+  if (row.item.path == downloads || row.item.path == L"shell:ControlPanelFolder") {
+    int y = row.item.path == downloads ? r.bottom + px(1) : r.top - px(2);
+    fill(dc, {px(267), y, px(400), y + px(1)}, RGB(216, 216, 216));
+  }
   auto icon = L"\uE8B7";
   if (row.item.key == L"recent")
     icon = L"\uE81C";
@@ -178,18 +197,17 @@ void drawRow(HDC dc, const Row &row) {
   if (row.item.key == L"settings")
     icon = L"\uE713";
   if (row.item.key == L"more")
-    icon = L"\uE712";
+    icon = L"\uE8FD";
   if (row.item.path == L"shell:ControlPanelFolder")
     icon = L"\uE9E9";
-  if (row.item.path == L"shell:RecycleBinFolder")
-    icon = L"\uE74D";
   if (row.item.path == downloads)
     icon = L"\uE896";
-  label(dc, {r.left + px(2), r.top, r.left + px(23), r.bottom}, icon, ink, glyph, true);
+  if (appearance::current.placeIcons)
+    label(dc, {r.left + px(2), r.top, r.left + px(23), r.bottom}, icon, ink, symbolFont, true);
   if (arrow)
-    label(dc, {r.right - px(19), r.top, r.right, r.bottom}, L"\uE76C", ink, glyph, true);
-  r.left += px(26);
+    label(dc, {r.right - px(13), r.top, r.right, r.bottom}, L"\uE76C", ink, arrowFont, true);
+  r.left += px(appearance::current.placeIcons ? 29 : 5);
   r.right -= px(arrow ? 20 : 3);
-  label(dc, r, text, ink, normal);
+  label(dc, r, text, ink, menuFont);
 }
 } // namespace places

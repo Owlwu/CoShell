@@ -3,11 +3,15 @@ int pressed = -1, drop = -1;
 bool dragging = false;
 POINT pointerStart{};
 wstring pressedPath;
-bool homeSlot(int i) { return query.empty() && !all && i >= 0 && i < int(pins::entries.size()); }
+int pressedAction = -1;
+bool homeSlot(int i) {
+  return query.empty() && !all && i >= 0 && i < pins::limit() && i < int(pins::entries.size());
+}
 void cancelDrag() {
   pressed = drop = -1;
   dragging = false;
   pressedPath.clear();
+  pressedAction = -1;
   if (GetCapture() == win)
     ReleaseCapture();
   repaint();
@@ -21,6 +25,8 @@ void applyPins(bool success, int focus) {
     return;
   }
   refresh();
+  documents::requestArrows(true);
+  keyboardSelection = true;
   if (homeSlot(focus))
     sel = focus;
   SetFocus(edit);
@@ -30,9 +36,12 @@ void beginClick(LPARAM l) {
   pressed = hit(l);
   if (pressed < 0)
     return;
+  hover = pressed;
   pointerStart = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
   pressedPath = rows[pressed].item.path;
+  pressedAction = rows[pressed].action;
   SetCapture(win);
+  repaint();
 }
 void trackDrag(LPARAM l) {
   if (!homeSlot(pressed) || GetCapture() != win)
@@ -49,7 +58,8 @@ void trackDrag(LPARAM l) {
 void finishClick(LPARAM l) {
   int from = pressed, to = hit(l);
   bool moved = dragging;
-  bool valid = from >= 0 && from < int(rows.size()) && pressedPath == rows[from].item.path;
+  bool valid = from >= 0 && from < int(rows.size()) && pressedAction == rows[from].action &&
+               pressedPath == rows[from].item.path;
   cancelDrag();
   if (!valid)
     return;
@@ -68,9 +78,9 @@ void pinCommand(int id, const Item &item) {
     int target = index + (id == 3 ? -1 : 1);
     applyPins(pins::moveItem(index, target), target);
     return;
-  } else if (id == 5 && index < 0)
+  } else if (id == 5 && index < 0 && int(next.size()) < pins::limit())
     next.push_back(item);
-  else if (index < 0 && id >= 100 && id < 100 + int(next.size()))
+  else if (index < 0 && id >= 100 && id < 100 + min(pins::limit(), int(next.size())))
     next[id - 100] = item;
   else
     return;
@@ -80,6 +90,7 @@ void pinCommand(int id, const Item &item) {
 void contextMenu(int i, POINT pt) {
   if (bench || i < 0 || i >= int(rows.size()) || rows[i].action != Launch)
     return;
+  places::stopHover();
   auto item = rows[i].item;
   if (item.type == 1)
     return;
@@ -110,14 +121,14 @@ void contextMenu(int i, POINT pt) {
       if (homeSlot(i)) {
         if (index > 0)
           AppendMenuW(menu, MF_STRING, 3, L"上移\tCtrl + ↑");
-        if (index + 1 < int(next.size()))
+        if (homeSlot(index + 1))
           AppendMenuW(menu, MF_STRING, 4, L"下移\tCtrl + ↓");
       }
-    } else if (next.size() < pins::limit)
+    } else if (int(next.size()) < pins::limit())
       AppendMenuW(menu, MF_STRING, 5, L"固定到首页");
     else {
       auto replaceMenu = CreatePopupMenu();
-      for (int j = 0; j < int(next.size()); ++j) {
+      for (int j = 0; j < pins::limit(); ++j) {
         auto s = to_wstring(j + 1) + L"   " + next[j].name;
         AppendMenuW(replaceMenu, MF_STRING, 100 + j, documents::menuTitle(s).c_str());
       }
@@ -148,8 +159,14 @@ void contextMenu(int i, POINT pt) {
   int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, win, nullptr);
   DestroyMenu(menu);
   modal = false;
-  if (!id)
+  if (!id) {
+    places::stopHover();
+    if (GetForegroundWindow() != win)
+      hide();
+    else
+      SetFocus(edit);
     return;
+  }
   if (id == 13) {
     panel::show(item, i);
     return;
@@ -161,7 +178,7 @@ void contextMenu(int i, POINT pt) {
   if (id == 11) {
     if (!library::forget(item))
       MessageBoxW(win, L"无法保存程序目录。", L"CoShell", MB_ICONWARNING);
-    page = min(page, max(0, (int(apps.size()) - 1) / 10));
+    page = min(page, max(0, (int(apps.size()) - 1) / pins::limit()));
     refresh();
     return;
   }

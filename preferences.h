@@ -4,6 +4,7 @@ HWND dialog = nullptr;
 appearance::Options pending;
 constexpr COLORREF colors[] = {RGB(235, 230, 252), base, RGB(218, 237, 253)};
 void populate(HWND h) {
+  SendDlgItemMessageW(h, 131, CB_SETCURSEL, pending.homeRows - pins::minRows, 0);
   int color = 3;
   for (int i = 0; i < 3; i++)
     if (colors[i] == pending.tint)
@@ -15,6 +16,10 @@ void populate(HWND h) {
   bool flags[] = {pending.acrylic, pending.settings, pending.files, pending.pinyin, pending.boost};
   for (int i = 0; i < 5; ++i)
     CheckDlgButton(h, 114 + i, flags[i] ? BST_CHECKED : BST_UNCHECKED);
+  bool display[] = {pending.avatar, pending.placeIcons, pending.largePrograms, pending.largeSearch};
+  for (int i = 0; i < 4; ++i)
+    CheckDlgButton(h, 126 + i, display[i] ? BST_CHECKED : BST_UNCHECKED);
+  CheckDlgButton(h, 130, pending.modernFolder ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(h, 121, pending.winKey ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(h, 122, pending.startButton ? BST_CHECKED : BST_UNCHECKED);
   SetDlgItemTextW(h, 123,
@@ -25,13 +30,14 @@ void populate(HWND h) {
 INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_INITDIALOG) {
     dialog = h;
-    SetForegroundWindow(h);
     pending = appearance::current;
     auto add = [&](int id, LPCWSTR v) { SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, LPARAM(v)); };
     for (auto v : {L"浅紫", L"雾灰", L"冰蓝", L"自定义"})
       add(111, v);
     SendDlgItemMessageW(h, 113, TBM_SETRANGE, TRUE, MAKELPARAM(0, appearance::maxTransparency));
     SendDlgItemMessageW(h, 113, TBM_SETPAGESIZE, 0, 5);
+    for (int n = pins::minRows; n <= pins::maxRows; ++n)
+      add(131, to_wstring(n).c_str());
     add(119, L"跟随鼠标所在显示器");
     add(119, L"始终在主显示器");
     populate(h);
@@ -48,7 +54,7 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     SetBkMode(dc, TRANSPARENT);
     HFONT title = CreateFontW(-MulDiv(19, unit, 96), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                               CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
-    label(dc, r, L"CoShell", ink, title);
+    label(dc, r, L"开始菜单", RGB(0, 51, 153), title);
     DeleteObject(title);
     r.left += offset * 6;
     label(dc, r,
@@ -62,15 +68,17 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     SetDlgItemTextW(h, 125, (to_wstring(value) + L"%").c_str());
     return TRUE;
   }
+  if (m == WM_NCDESTROY && dialog == h)
+    dialog = nullptr;
   if (m == WM_CLOSE) {
-    EndDialog(h, IDCANCEL);
+    DestroyWindow(h);
     return TRUE;
   }
   if (m != WM_COMMAND)
     return FALSE;
   int id = LOWORD(w);
   if (id == IDCANCEL) {
-    EndDialog(h, IDCANCEL);
+    DestroyWindow(h);
     return TRUE;
   }
   if (id == IDOK) {
@@ -79,7 +87,28 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
       return TRUE;
     }
     appearance::current = pending;
-    EndDialog(h, IDOK);
+    DestroyWindow(h);
+    if (!bench) {
+      integration::apply();
+      appearance::apply();
+      openMenu();
+    }
+    return TRUE;
+  }
+  if (id >= 126 && id <= 129) {
+    bool *display[] = {&pending.avatar, &pending.placeIcons, &pending.largePrograms,
+                       &pending.largeSearch};
+    *display[id - 126] = IsDlgButtonChecked(h, id) == BST_CHECKED;
+    return TRUE;
+  }
+  if (id == 131 && HIWORD(w) == CBN_SELCHANGE) {
+    int i = int(SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0));
+    if (i != CB_ERR)
+      pending.homeRows = i + pins::minRows;
+    return TRUE;
+  }
+  if (id == 130) {
+    pending.modernFolder = IsDlgButtonChecked(h, id) == BST_CHECKED;
     return TRUE;
   }
   if (id == 121 || id == 122) {
@@ -120,24 +149,35 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
   populate(h);
   return TRUE;
 }
+// The settings window owns its draft, but must not block the launcher or
+// consume its hotkeys. The process may have inherited SW_HIDE at startup.
+bool present() {
+  if (!dialog &&
+      !CreateDialogParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), nullptr, handler, 0))
+    return false;
+  if (!dialog)
+    return false;
+  if (IsIconic(dialog))
+    ShowWindow(dialog, SW_RESTORE);
+  SetWindowPos(dialog, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  HWND target = GetLastActivePopup(dialog);
+  if (!target || !IsWindowVisible(target))
+    target = dialog;
+  SetForegroundWindow(target);
+  if (GetForegroundWindow() != target)
+    FlashWindow(target, TRUE);
+  return IsWindowVisible(dialog) != FALSE;
+}
 void show() {
-  if (dialog) {
-    SetForegroundWindow(dialog);
-    return;
-  }
   if (bench || modal)
     return;
-  modal = true;
-  hide();
-  auto ret = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), nullptr, handler, 0);
-  dialog = nullptr;
-  modal = false;
-  if (ret == IDOK) {
-    integration::apply();
-    appearance::apply();
-    openMenu();
-  }
-  if (ret == -1)
+  if (present())
+    hide();
+  else
     MessageBoxW(nullptr, L"配置窗口无法打开。", L"CoShell", MB_ICONWARNING);
+}
+bool translate(MSG &msg) {
+  return dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd)) &&
+         IsDialogMessageW(dialog, &msg);
 }
 } // namespace preferences

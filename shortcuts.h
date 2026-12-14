@@ -55,7 +55,7 @@ void importFiles(vector<wstring> paths) {
     }
     if (any_of(next.begin(), next.end(), [&](auto &v) { return v.path == a.path; }))
       continue;
-    if (next.size() < pins::limit) {
+    if (int(next.size()) < pins::limit()) {
       next.push_back(a);
       continue;
     }
@@ -64,8 +64,8 @@ void importFiles(vector<wstring> paths) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"首页已满，选择要替换的程序");
     int i = 0;
-    for (auto &v : next)
-      AppendMenuW(m, MF_STRING, ++i, documents::menuTitle(v.name).c_str());
+    for (; i < pins::limit(); ++i)
+      AppendMenuW(m, MF_STRING, i + 1, documents::menuTitle(next[i].name).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 99, L"仅加入所有程序");
     POINT pt{};

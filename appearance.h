@@ -3,11 +3,14 @@
 namespace appearance {
 constexpr int maxTransparency = 60;
 struct Options {
-  COLORREF tint = RGB(235, 230, 252);
+  COLORREF tint = base;
   int opacity = 80;
-  bool acrylic = true;
+  bool acrylic = false;
   bool settings = true, files = true, pinyin = true, boost = true, primary = false;
   bool winKey = false, startButton = false;
+  bool avatar = true, placeIcons = true, largePrograms = false, largeSearch = false;
+  bool modernFolder = true;
+  int homeRows = pins::defaultRows;
   bool operator==(const Options &) const = default;
 };
 Options current;
@@ -22,6 +25,7 @@ COLORREF surface(COLORREF c = current.tint) {
   auto lighten = [&](int x) { return x + (255 - x) * add / (255 - darkest); };
   return RGB(lighten(GetRValue(c)), lighten(GetGValue(c)), lighten(GetBValue(c)));
 }
+COLORREF footer(COLORREF c) { return RGB(GetRValue(c) - 7, GetGValue(c) - 7, GetBValue(c) - 7); }
 Options read(const fs::path &file) {
   Options data;
   ifstream in(file);
@@ -34,6 +38,16 @@ Options read(const fs::path &file) {
     if (in >> key >> button) {
       extra.winKey = key;
       extra.startButton = button;
+      Options display = extra;
+      if (in >> display.avatar >> display.placeIcons >> display.largePrograms >>
+          display.largeSearch)
+        extra = display;
+      bool group;
+      if (in >> group)
+        extra.modernFolder = group;
+      int count;
+      if (in >> count && count >= pins::minRows && count <= pins::maxRows)
+        extra.homeRows = count;
     }
     return extra;
   }
@@ -51,7 +65,9 @@ bool save(const fs::path &file, const Options &data) {
   ofstream out(temp);
   out << data.tint << " " << data.opacity << " " << data.acrylic << " " << data.settings << " "
       << data.files << " " << data.pinyin << " " << data.boost << " " << data.primary << " "
-      << data.winKey << " " << data.startButton << "\n";
+      << data.winKey << " " << data.startButton << " " << data.avatar << " " << data.placeIcons
+      << " " << data.largePrograms << " " << data.largeSearch << " " << data.modernFolder << " "
+      << data.homeRows << "\n";
   out.close();
   return out && MoveFileExW(temp.c_str(), file.c_str(),
                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -99,12 +115,20 @@ void apply() {
 // The search pane, icons and type remain opaque even with a white custom color.
 void composite(DWORD *bits, int w, int h, bool home) {
   auto c = surface();
-  DWORD rgb = RGB(GetBValue(c), GetGValue(c), GetRValue(c));
+  auto premultiply = [](DWORD rgb, DWORD alpha) {
+    return (alpha << 24) | RGB(GetRValue(rgb) * alpha / 255, GetGValue(rgb) * alpha / 255,
+                               GetBValue(rgb) * alpha / 255);
+  };
+  auto bgr = [](COLORREF color) {
+    return RGB(GetBValue(color), GetGValue(color), GetRValue(color));
+  };
   DWORD alpha = (current.opacity * 255 + 50) / 100;
-  DWORD tint = (alpha << 24) | RGB(GetBValue(c) * alpha / 255, GetGValue(c) * alpha / 255,
-                                   GetRValue(c) * alpha / 255);
-  RECT pane = box(6, 7, 400, 381), input = box(11, 428, 238, 24);
+  DWORD body = bgr(c), bottom = bgr(footer(c));
+  DWORD bodyTint = premultiply(body, alpha), bottomTint = premultiply(bottom, alpha);
+  int split = px(menuHeight() - 47);
+  RECT pane = box(6, 7, 400, contentBottom() - 7), input = box(12, menuHeight() - 36, 237, 24);
   for (int y = 0; y < h; ++y) {
+    DWORD rgb = y < split ? body : bottom, tint = y < split ? bodyTint : bottomTint;
     bool panelY = !home && y >= pane.top && y < pane.bottom;
     bool inputY = y >= input.top && y < input.bottom;
     for (int x = 0; x < w; ++x) {
@@ -126,7 +150,7 @@ void show() {
     AppendMenuW(m, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
   };
   auto sep = [&] { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
-  option(1, L"浅紫", current.tint == Options{}.tint);
+  option(1, L"浅紫", current.tint == RGB(235, 230, 252));
   option(2, L"雾灰", current.tint == base);
   option(3, L"冰蓝", current.tint == RGB(218, 237, 253));
   option(4, L"自定义底色…");
@@ -143,7 +167,7 @@ void show() {
   DestroyMenu(m);
   auto next = current;
   if (id == 1)
-    next.tint = Options{}.tint;
+    next.tint = RGB(235, 230, 252);
   if (id == 2)
     next.tint = base;
   if (id == 3)
@@ -165,8 +189,8 @@ void show() {
     next.opacity = id;
   if (id == 6) {
     next.tint = Options{}.tint;
-    next.opacity = 80;
-    next.acrylic = true;
+    next.opacity = Options{}.opacity;
+    next.acrylic = Options{}.acrylic;
   }
   if (next != current) {
     current = next;

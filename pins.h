@@ -1,7 +1,8 @@
 #pragma once
 // Only paths found in the current Start Menu index may become launch targets.
 namespace pins {
-constexpr int limit = 10;
+constexpr int minRows = 5, maxRows = 20, defaultRows = 10;
+int limit();
 vector<Item> entries;
 fs::path file;
 
@@ -15,11 +16,11 @@ void load() {
   entries.clear();
   ifstream stream(file, ios::binary);
   if (!stream) {
-    entries.assign(apps.begin(), apps.begin() + min(limit, int(apps.size())));
+    entries.assign(apps.begin(), apps.begin() + min(defaultRows, int(apps.size())));
     return;
   }
   string text;
-  while (entries.size() < limit && getline(stream, text)) {
+  while (entries.size() < maxRows && getline(stream, text)) {
     if (text.ends_with('\r'))
       text.pop_back();
     if (text.empty() || text.size() > 131072)
@@ -40,7 +41,7 @@ void load() {
   }
 }
 bool save(const vector<Item> &next) {
-  if (file.empty() || next.size() > limit)
+  if (file.empty() || next.size() > maxRows)
     return false;
   error_code ec;
   fs::create_directories(file.parent_path(), ec);

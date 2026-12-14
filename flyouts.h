@@ -264,8 +264,12 @@ void Popup::show(int i) {
   GetCursorPos(&initial);
   if (current.hoverOpen)
     SetTimer(win, 7, 60, nullptr);
+  TPMPARAMS bounds{sizeof(bounds)};
+  GetWindowRect(win, &bounds.rcExclude);
+  integration::popupShortcut.active = true;
   int id = TrackPopupMenuEx(top, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN, p.x, p.y, win,
-                            nullptr);
+                            &bounds);
+  integration::popupShortcut = {};
   KillTimer(win, 7);
   active = nullptr;
   GetCursorPos(&dismissedAt);
@@ -303,7 +307,7 @@ void go(int i, bool asLink) {
   Popup pop;
   if (item.key == L"more") {
     auto v = visible();
-    for (size_t n = 10; n < v.size(); ++n) {
+    for (size_t n = rightSlots() - 1; n < v.size(); ++n) {
       auto entry = current.items[v[n]];
       if (entry.mode == Menu && entry.kind == RecentList)
         pop.add(pop.top, entry.name, [entry, i] { panel::show({entry.name}, i, true); });
@@ -344,7 +348,7 @@ void go(int i, bool asLink) {
     openShell(it->path);
 }
 bool arrowAt(int i, int x) {
-  if (!hasMenu(i))
+  if (!showArrow(i) && !(placeRow(i) && rows[i].item.type == Menu))
     return false;
   if (placeRow(i))
     return true;

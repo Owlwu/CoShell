@@ -16,7 +16,7 @@ double timesMs(bool age = false) {
   return age ? ticks(n) - ticks(c) : ticks(k) + ticks(u);
 }
 void snapshot(fs::path path) {
-  int w = px(panel::width), h = px(H);
+  int w = px(panel::width), h = px(menuHeight());
   HDC out = GetDC(win), dc = CreateCompatibleDC(out);
   BITMAPINFO bi{};
   auto &b = bi.bmiHeader;
@@ -30,7 +30,10 @@ void snapshot(fs::path path) {
   auto bmp = CreateDIBSection(out, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
   auto old = SelectObject(dc, bmp);
   draw(dc);
-  auto origin = SetViewportOrgEx(dc, px(38), px(431), nullptr);
+  RECT field{};
+  GetWindowRect(edit, &field);
+  MapWindowPoints(nullptr, win, reinterpret_cast<POINT *>(&field), 2);
+  auto origin = SetViewportOrgEx(dc, field.left, field.top, nullptr);
   if (origin)
     SendMessageW(edit, WM_PRINTCLIENT, WPARAM(dc), PRF_CLIENT);
   GdiFlush();
@@ -70,7 +73,7 @@ bool checkTransparency(ostream &log) {
     DwmFlush();
     auto dc = GetDC(nullptr);
     for (int j = 0; j < 2; ++j) {
-      auto color = GetPixel(dc, r.left + px(j ? 263 : 14), r.top + px(373));
+      auto color = GetPixel(dc, r.left + px(j ? 263 : 4), r.top + px(373));
       samples[i][j] = GetRValue(color);
     }
     ReleaseDC(nullptr, dc);
@@ -89,9 +92,9 @@ bool checkAppearance(ostream &log) {
   auto old = appearance::current;
   bool ok = appearance::read(tmp) == Options{};
   SetWindowTextW(edit, L"kzmb");
-  for (auto opt :
-       {Options{base, 100, false}, Options{paper, 60, true}, Options{RGB(218, 237, 253), 70, true},
-        Options{RGB(20, 15, 30), 90, true}, Options{base, 43, false}, Options{}}) {
+  for (auto opt : {Options{base, 100, false}, Options{paper, 60, true},
+                   Options{RGB(218, 237, 253), 70, true}, Options{RGB(20, 15, 30), 90, true},
+                   Options{base, 43, false}, Options{base, 40, false}, Options{}}) {
     ok &= appearance::save(tmp, opt) && appearance::read(tmp) == opt;
     appearance::current = opt;
     appearance::apply();
@@ -103,17 +106,21 @@ bool checkAppearance(ostream &log) {
     ReleaseDC(win, dc);
     bool pass = pane == paper && outer != CLR_INVALID;
     if (opt.opacity == 100)
-      pass &= !appearance::active && outer == opt.tint;
+      pass &= !appearance::active && outer == appearance::footer(opt.tint);
     if (appearance::active) {
-      auto buffer = vector<DWORD>(px(W) * px(H), 0xffffff);
-      appearance::composite(buffer.data(), px(W), px(H), false);
+      auto buffer = vector<DWORD>(px(W) * px(menuHeight()), 0xffffff);
+      appearance::composite(buffer.data(), px(W), px(menuHeight()), false);
       pass &= buffer[px(150) * px(W) + px(170)] == 0xffffffff;
       auto tint = appearance::surface();
       buffer.assign(buffer.size(), RGB(GetBValue(tint), GetGValue(tint), GetRValue(tint)));
-      appearance::composite(buffer.data(), px(W), px(H), true);
+      auto foot = appearance::footer(tint);
+      fill(buffer.begin() + px(417) * px(W), buffer.end(),
+           RGB(GetBValue(foot), GetGValue(foot), GetRValue(foot)));
+      appearance::composite(buffer.data(), px(W), px(menuHeight()), true);
       auto alpha = [&](int x, int y) { return int(buffer[px(y) * px(W) + px(x)] >> 24); };
       int expected = (opt.opacity * 255 + 50) / 100;
-      pass &= alpha(100, 150) == expected && alpha(320, 150) == expected && alpha(55, 440) == 255;
+      pass &= alpha(100, 150) == expected && alpha(320, 150) == expected && alpha(55, 440) == 255 &&
+              alpha(260, 440) == expected;
     }
     log << "theme opacity " << opt.opacity << " active " << appearance::active << " outer_bgr "
         << hex << outer << " pane_bgr " << pane << dec << " pass " << pass << endl;
@@ -142,6 +149,106 @@ bool checkSearch() {
   return first(L"CQYH", 0) && first(L"chong qing yin hang", 0) && first(L"wyyyy", 1) &&
          first(L"wangyiyunyinyue", 1) && first(L"网易云音乐", 1) && first(L"VSC", 3) &&
          first(L"qqyy", 4) && first(L"lvcha", 5) && first(L"lücha", 5);
+}
+// Sample only our own edit control after desktop composition. GDI snapshots
+// of the parent cannot detect an invisible cue or invisible typed text.
+bool visibleInput() {
+  UpdateWindow(win);
+  UpdateWindow(edit);
+  DwmFlush();
+  RECT r{};
+  GetWindowRect(edit, &r);
+  int w = min(px(100), int(r.right - r.left)), h = r.bottom - r.top;
+  HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+  auto image = CreateCompatibleBitmap(screen, w, h);
+  auto old = SelectObject(dc, image);
+  int dark = 0;
+  if (BitBlt(dc, 0, 0, w, h, screen, r.left, r.top, SRCCOPY | CAPTUREBLT))
+    for (int y = 0; y < h; ++y)
+      for (int x = px(4); x < w; ++x)
+        dark += GetGValue(GetPixel(dc, x, y)) < 190;
+  SelectObject(dc, old);
+  DeleteObject(image);
+  DeleteDC(dc);
+  ReleaseDC(nullptr, screen);
+  return dark > px(12);
+}
+bool checkToolsRow() {
+  int i = hit(MAKELPARAM(px(276), px(401)));
+  if (i < 0 || rows[i].action != Tools || hit(MAKELPARAM(px(308), px(401))) != i ||
+      hit(MAKELPARAM(px(388), px(440))) >= 0)
+    return false;
+  RECT overlap{};
+  for (const auto &row : rows)
+    if (&row != &rows[i] && IntersectRect(&overlap, &row.r, &rows[i].r))
+      return false;
+  return true;
+}
+bool checkHome(ostream &log) {
+  bool geometry = !keyboardSelection && checkToolsRow();
+  SendMessageW(edit, WM_KEYDOWN, VK_UP, 0);
+  geometry &= rows[sel].action == Tools;
+  keyboardSelection = false;
+  sel = 0;
+  places::Popup powerItems;
+  power::menu(powerItems);
+  geometry &= GetMenuItemCount(powerItems.top) == 7 &&
+              GetMenuItemID(powerItems.top, 0) == power::Switch &&
+              GetMenuItemID(powerItems.top, 6) == power::SleepPC;
+  for (auto [x, action] : {pair{288, Power}, pair{329, PowerMenu}}) {
+    int i = hit(MAKELPARAM(px(x), px(440)));
+    geometry &= i >= 0 && rows[i].action == action;
+  }
+  for (int i = 0; i < int(pins::entries.size()); ++i) {
+    auto r = rows[i].r;
+    geometry &= r.top == px(7 + 38 * i) && r.bottom <= px(388) &&
+                hit(MAKELPARAM(px(26), px(26 + 38 * i))) == i;
+  }
+  for (auto &row : rows)
+    if (row.action == Place)
+      geometry &= row.r.top >= px(52) && row.r.bottom < px(416);
+  bool cue = visibleInput();
+  bool portraitShown = IsWindowVisible(portrait::overlay);
+  SendMessageW(edit, WM_KEYDOWN, VK_DOWN, 0);
+  bool first = keyboardSelection && sel == 0;
+  SetWindowTextW(edit, L"kzmb");
+  bool text = checkToolsRow() && visibleInput() && !IsWindowVisible(portrait::overlay);
+  SetWindowTextW(edit, L"");
+  bool reset = visibleInput() && !keyboardSelection &&
+               bool(IsWindowVisible(portrait::overlay)) == portraitShown;
+  log << "home_geometry " << geometry << " first_down " << first << " portrait " << portraitShown
+      << " cue_visible " << cue << " text_visible " << text << " clear_restored " << reset << endl;
+  return geometry && first && cue && text && reset;
+}
+// Use the supplied reference order in memory only, never write the user's pins.
+void referenceHome(const fs::path &dir, ostream &log) {
+  auto original = move(pins::entries);
+  pins::entries.clear();
+  auto available = places::available;
+  for (auto name :
+       {L"Armoury Crate", L"VMware Workstation Pro", L"WebStorm", L"IntelliJ IDEA", L"PyCharm",
+        L"VLC media player", L"DeepSeek Harness", L"ChatGPT", L"LX Music"}) {
+    auto found = find_if(apps.begin(), apps.end(),
+                         [name](auto &a) { return !_wcsicmp(a.name.c_str(), name); });
+    if (found != apps.end())
+      pins::entries.push_back(*found);
+  }
+  documents::requestArrows(true);
+  if (documents::probe.valid()) {
+    documents::probe.wait();
+    documents::collectArrows();
+  }
+  refresh();
+  UpdateWindow(win);
+  DwmFlush();
+  snapshot(dir / "reference.bmp");
+  log << "reference_slots " << pins::entries.size() << " arrows "
+      << count_if(places::available.begin(), places::available.end(),
+                  [](auto &entry) { return entry.second != 0; })
+      << endl;
+  pins::entries = move(original);
+  places::available = move(available);
+  refresh();
 }
 bool checkPlacement(ostream &log) {
   RECT areas[] = {{0, 0, 2560, 1392},
@@ -175,18 +282,173 @@ bool checkPlacement(ostream &log) {
       << " gap_px " << anchor.area.bottom - actual.bottom << endl;
   return EqualRect(&actual, &expected) != FALSE;
 }
+bool rapidSearch() {
+  SetWindowTextW(edit, L"abc");
+  EVERYTHING_IPC_LISTW empty{};
+  COPYDATASTRUCT reply{serial, sizeof(empty), &empty};
+  SetWindowTextW(edit, L"kzmb");
+  waiting = true;
+  bool ok = !receive(&reply) && waiting && query == L"kzmb" && rows[sel].item.name == L"控制面板";
+  SendMessageW(edit, WM_KEYDOWN, VK_UP, 0);
+  ok &= rows[sel].action == More;
+  SendMessageW(edit, WM_KEYDOWN, VK_DOWN, 0);
+  ok &= rows[sel].item.name == L"控制面板";
+  reply.dwData = serial;
+  ok &= receive(&reply) && !waiting && rows[sel].item.name == L"控制面板";
+  SetWindowTextW(edit, L"");
+  return ok && !receive(&reply) && query.empty();
+}
+// Exercise the same modeless window as the menu with a private options file.
+bool checkPreferences() {
+  wchar_t dir[MAX_PATH]{}, file[MAX_PATH]{};
+  if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"csp", 0, file))
+    return false;
+  auto original = appearance::current;
+  auto saved = appearance::path;
+  appearance::path = file;
+  auto test = [](int button) {
+    if (!preferences::present())
+      return false;
+    HWND h = preferences::dialog;
+    auto click = [h](int id) { SendDlgItemMessageW(h, id, BM_CLICK, 0, 0); };
+    auto selectRows = [h](int n) {
+      SendDlgItemMessageW(h, 131, CB_SETCURSEL, n - pins::minRows, 0);
+      SendMessageW(h, WM_COMMAND, MAKEWPARAM(131, CBN_SELCHANGE), LPARAM(GetDlgItem(h, 131)));
+    };
+    selectRows(5);
+    click(126);
+    click(128);
+    click(120);
+    bool ok = preferences::pending == appearance::Options{};
+    for (int i = 126; i <= 130; ++i)
+      click(i);
+    ok &= SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0) == 10 - pins::minRows;
+    selectRows(14);
+    ok &= preferences::pending.homeRows == 14;
+    auto draft = preferences::pending;
+    ok &= !draft.avatar && !draft.placeIcons && draft.largePrograms && draft.largeSearch &&
+          !draft.modernFolder && !draft.winKey && !draft.startButton;
+    ShowWindow(h, SW_MINIMIZE);
+    ok &= preferences::present() && preferences::dialog == h && !IsIconic(h) &&
+          preferences::pending == draft;
+    click(button);
+    return ok && !preferences::dialog && !IsWindow(h);
+  };
+  bool ok = test(IDCANCEL) && appearance::current == original && fs::file_size(file) == 0;
+  ok &= test(IDOK) && appearance::read(file) == appearance::current &&
+        appearance::current.homeRows == 14 && appearance::current.largePrograms &&
+        !appearance::current.modernFolder;
+  appearance::current = original;
+  appearance::path = saved;
+  DeleteFileW(file);
+  return ok;
+}
+bool checkHomeRows(const fs::path &dir) {
+  if (apps.size() < pins::maxRows)
+    return false;
+  auto saved = appearance::current;
+  auto original = move(pins::entries);
+  auto oldFile = pins::file;
+  wchar_t temp[MAX_PATH]{}, file[MAX_PATH]{};
+  if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"csr", 0, file)) {
+    pins::entries = move(original);
+    return false;
+  }
+  pins::file = file;
+  bool ok = pins::save(vector<Item>(apps.begin(), apps.begin() + pins::maxRows));
+  for (int n = pins::minRows; n <= pins::maxRows; ++n) {
+    appearance::current.homeRows = n;
+    pins::load();
+    openMenu();
+    RECT client{}, field{};
+    GetClientRect(win, &client);
+    GetWindowRect(edit, &field);
+    MapWindowPoints(nullptr, win, reinterpret_cast<POINT *>(&field), 2);
+    ok &= client.bottom == px(84 + 38 * n) && pins::entries.size() == pins::maxRows &&
+          homeSlot(n - 1) && !homeSlot(n) && rows[n - 1].item.path == apps[n - 1].path &&
+          field.top >= px(menuHeight() - 47) && field.bottom < client.bottom;
+    if (n == pins::minRows) {
+      ok &= pins::moveItem(0, 1) && pins::moveItem(1, 0);
+      pins::load();
+      ok &= pins::entries.size() == pins::maxRows &&
+            pins::entries.back().path == apps[pins::maxRows - 1].path;
+    }
+    auto valid = [] {
+      int tool = hit(MAKELPARAM(px(276), px(contentBottom() + 13)));
+      if (tool < 0 || rows[tool].action != Tools)
+        return false;
+      for (auto &r : rows)
+        if ((r.action == Place || r.action == Launch || r.action == ProgramFolder ||
+             r.action < 0) &&
+            r.r.bottom > px(contentBottom()))
+          return false;
+      return true;
+    };
+    ok &= valid();
+    if (n == 5 || n == 14)
+      snapshot(dir / (L"home-" + to_wstring(n) + L".bmp"));
+    places::expanded = all = true;
+    page = (pins::maxRows - 1) / n;
+    refresh();
+    ok &= valid() && rows.front().item.path == apps[page * n].path;
+    places::resetView();
+    page = 0;
+    all = true;
+    refresh();
+    ok &= valid() && programs::count == (contentBottom() - 14) / 22;
+    appearance::current.largeSearch = true;
+    SetWindowTextW(edit, L"a");
+    ok &= valid();
+    SetWindowTextW(edit, L"");
+    RECT area{0, 0, 1280, 720};
+    auto r = placement(area, 192);
+    ok &= r.top >= 0 && r.bottom <= area.bottom;
+  }
+  ofstream(file) << "255 70 0 1 1 1 1 0 0 0 1 1 0 0 1";
+  auto legacy = appearance::read(file);
+  ok &= legacy.opacity == 70 && legacy.homeRows == pins::defaultRows;
+  ofstream(file, ios::app) << " 999";
+  ok &= appearance::read(file) == legacy;
+  pins::file = oldFile;
+  DeleteFileW(file);
+  pins::entries = move(original);
+  appearance::current = saved;
+  openMenu();
+  return ok;
+}
 bool checkOptions() {
   auto old = appearance::current;
   appearance::current.files = false;
+  SetWindowTextW(edit, L"kzmb");
+  bool offline = !online && !waiting && rows[sel].item.name == L"控制面板";
+  SetWindowTextW(edit, L"jsq");
+  offline &= !online && !waiting && rows[sel].item.name == L"计算器";
   appearance::current.settings = false;
   appearance::current.pinyin = false;
   appearance::current.boost = false;
   appearance::current.primary = true;
+  appearance::current.modernFolder = false;
+  appearance::current.avatar = appearance::current.placeIcons = false;
+  appearance::current.largeSearch = appearance::current.largePrograms = true;
   appearance::current.winKey = true;
   appearance::current.startButton = true;
   SetWindowTextW(edit, L"kzmb");
-  bool ok = !online && !waiting &&
+  bool ok = offline && !online && !waiting &&
             none_of(rows.begin(), rows.end(), [](const Row &r) { return r.item.type == 1; });
+  SetWindowTextW(edit, L"");
+  UpdateWindow(win);
+  ok &= !IsWindowVisible(portrait::overlay);
+  all = true;
+  refresh();
+  ok &= programs::count == 11 && programs::height == 34;
+  ok &= none_of(programs::entries.begin(), programs::entries.end(),
+                [](auto &e) { return e.item.path == L":modern"; });
+  if (programs::entries.size() >= 11)
+    ok &= rows[10].r.bottom == px(383);
+  SetWindowTextW(edit, L"a");
+  for (auto &r : rows)
+    if (r.action == Launch)
+      ok &= r.r.bottom <= px(388) && r.r.bottom - r.r.top >= px(34) - 1;
   auto hits = search::top(settings, L"kzmb", 2);
   ok &= hits.empty();
   wchar_t dir[MAX_PATH]{}, file[MAX_PATH]{};
@@ -349,7 +611,12 @@ bool checkDocPanel(const fs::path &dir, const fs::path &file) {
   RECT before{}, after{};
   GetWindowRect(win, &before);
   show(sample, 0);
-  bool ok = active() && !places::active && view.lines.empty() && rows[sel].action == PanelMore;
+  bool ok = checkToolsRow() && active() && !places::active && view.lines.empty() &&
+            rows[sel].action == PanelMore;
+  UpdateWindow(win);
+  if (!pins::entries.empty())
+    ok &= portrait::renderedApp == owner;
+  ok &= rows[sel].r.bottom < px(416);
   auto path = file.native();
   view.recent = {{L"项目计划.txt", path, L"", 3}};
   for (int i = 1; i <= 12; ++i) {
@@ -381,11 +648,17 @@ bool checkDocPanel(const fs::path &dir, const fs::path &file) {
   rebuild();
   layout();
   sel = view.base + 1;
+  SendMessageW(edit, WM_KEYDOWN, VK_NEXT, 0);
+  ok &= isDoc(sel) && view.start > 0;
+  SendMessageW(edit, WM_KEYDOWN, VK_PRIOR, 0);
+  ok &= isDoc(sel);
   SendMessageW(edit, WM_KEYDOWN, VK_END, 0);
   ok &= view.start == limit() && rows[sel].item.path == view.frequent.back().path;
   SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
   GetWindowRect(win, &after);
   ok &= !active() && EqualRect(&before, &after) && sel == 0;
+  UpdateWindow(win);
+  ok &= portrait::renderedApp.empty();
   show(sample, 0);
   places::hoverTarget = 1;
   show({L"最近项目"}, 0, true);
@@ -445,17 +718,27 @@ bool placesCheck(ostream &log, const fs::path &dir) {
   for (auto &entry : current.items)
     entry.mode = Menu;
   refresh();
-  bool more = count_if(rows.begin(), rows.end(), [](auto &r) { return r.action == Place; }) == 11 &&
+  bool more = checkToolsRow() &&
+              count_if(rows.begin(), rows.end(), [](auto &r) { return r.action == Place; }) == 11 &&
               any_of(rows.begin(), rows.end(), [](auto &r) { return r.item.key == L"more"; });
+  auto known = available;
   bool arrowsOk = true;
+  if (homeSlot(0)) {
+    auto &path = rows[0].item.path;
+    available[path] = 0;
+    arrowsOk &= !showArrow(0);
+    available[path] = 3;
+  }
   for (int bits = 0; bits < 8; ++bits) {
     current.pinned = bits & 1;
     current.recent = bits & 2;
     current.frequent = bits & 4;
     arrowsOk &= arrows() == (bits != 0);
     if (homeSlot(0))
-      arrowsOk &= !arrowAt(0, rows[0].r.left) && arrowAt(0, rows[0].r.right - 1) == (bits != 0);
+      arrowsOk &=
+          !arrowAt(0, rows[0].r.left) && arrowAt(0, rows[0].r.right - 1) == ((bits & 6) != 0);
   }
+  available = move(known);
   expanded = all = true;
   refresh();
   if (!pins::entries.empty()) {
@@ -550,8 +833,11 @@ bool checkPrograms(const fs::path &dir, ostream &log) {
   all = true;
   programs::reset();
   refresh();
-  bool ok = programs::visible();
+  bool ok = programs::visible() && checkToolsRow();
   if (programs::limit()) {
+    keyboardSelection = false;
+    SendMessageW(edit, WM_KEYDOWN, VK_DOWN, 0);
+    ok &= keyboardSelection && sel == 0;
     auto fixedBack = [] {
       for (auto &r : rows)
         if (r.action == Programs)
@@ -562,6 +848,16 @@ bool checkPrograms(const fs::path &dir, ostream &log) {
           rows[16].r.bottom == px(383);
     auto t = programs::thumb();
     auto point = [](int y) { return MAKELPARAM(px(250), y); };
+    SendMessageW(win, WM_LBUTTONDOWN, MK_LBUTTON, point(t.bottom + 1));
+    SendMessageW(win, WM_LBUTTONUP, 0, point(t.bottom + 1));
+    ok &= programs::first == min(programs::limit(), programs::count);
+    programs::scrollTo(0, 0);
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    programs::roll(-WHEEL_DELTA);
+    ok &= programs::first == min(programs::limit(), int(min(lines, UINT(programs::count))));
+    programs::roll(WHEEL_DELTA);
+    ok &= programs::first == 0;
     SendMessageW(win, WM_LBUTTONDOWN, MK_LBUTTON, point(t.top + 1));
     SendMessageW(win, WM_MOUSEMOVE, MK_LBUTTON, point(px(383)));
     SendMessageW(win, WM_LBUTTONUP, 0, point(px(383)));
@@ -614,8 +910,16 @@ bool checkPrograms(const fs::path &dir, ostream &log) {
     int git = folderIndex(L"git");
     if (git >= 0 && git != firstFolder && git - firstFolder < 12)
       programs::toggle(git);
+    bool both = programs::expanded.contains(folderPath) &&
+                (git < 0 || git - firstFolder >= 12 || programs::expanded.contains(L"git"));
+    log << "multi_expand " << both << " git_present " << (git >= 0) << endl;
+    ok &= both;
     snapshot(dir / "programs.bmp");
     programs::expanded.clear();
+    if (appearance::current.modernFolder && catalog::count) {
+      ok &= folderIndex(L":modern") >= 0;
+      programs::expanded.insert(L":modern");
+    }
     // Walk every level and check that no launcher was lost or duplicated.
     for (auto &a : apps) {
       fs::path path;
@@ -634,9 +938,8 @@ bool checkPrograms(const fs::path &dir, ostream &log) {
     ok &= expected == actual;
   } else
     snapshot(dir / "programs.bmp");
-  programs::reset();
-  all = false;
-  refresh();
+  SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
+  ok &= !all && programs::expanded.empty() && IsWindowVisible(win);
   return ok;
 }
 int benchmark(double indexMs) {
@@ -652,9 +955,10 @@ int benchmark(double indexMs) {
   log << fixed;
   log.precision(3);
   log << "first_paint_ms " << first << " first_flush_ms " << present << " index_ms " << indexMs
-      << " catalog_ready_ms " << catalogTime << " acrylic " << appearance::active << " opacity "
-      << appearance::current.opacity << " apps " << apps.size() << " packages " << catalog::count
-      << " settings " << settings.size() << " dpi " << dpi << " hotkey " << hot << " mtool_loaded "
+      << " catalog_ready_ms " << catalogTime << " transparent " << appearance::active << " acrylic "
+      << appearance::current.acrylic << " opacity " << appearance::current.opacity << " apps "
+      << apps.size() << " packages " << catalog::count << " settings " << settings.size() << " dpi "
+      << dpi << " hotkey " << hot << " mtool_loaded "
       << (GetModuleHandleW(L"MToolExtend.dll") != nullptr) << " sab_loaded "
       << (GetModuleHandleW(L"StartAllBackX64.dll") != nullptr) << endl;
   snapshot(dir / "home.bmp");
@@ -667,9 +971,20 @@ int benchmark(double indexMs) {
     log << endl;
   };
   vector<double> reopen, flush, local, files, withDelay;
+  documents::requestArrows();
+  if (documents::probe.valid()) {
+    documents::probe.wait();
+    documents::collectArrows();
+  }
+  log << "home_probed " << places::available.size() << " arrows "
+      << count_if(places::available.begin(), places::available.end(),
+                  [](auto &p) { return p.second != 0; })
+      << endl;
+  bool homeOk = checkHome(log);
+  referenceHome(dir, log);
   bool compactOk = checkPrograms(dir, log);
   log << "compact_programs_scroll " << compactOk << endl;
-  int errors = compactOk ? 0 : 1;
+  int errors = compactOk && homeOk ? 0 : 1;
   if (!checkMenuTitles(log))
     ++errors;
   int minLight = 100;
@@ -755,11 +1070,53 @@ int benchmark(double indexMs) {
   stats("local_paint_ms", local);
   stats("everything_request_to_paint_ms", files);
   stats("including_debounce_ms", withDelay);
+  RECT screen{-1920, -1080, 0, 0}, hidden{-1920, -2, 0, 58}, shown{-1920, -60, 0, 0};
+  bool barOk = integration::barTop(screen, hidden, true) == -60 &&
+               integration::barTop(screen, hidden, false) == -2 &&
+               !integration::barVisible(screen, hidden) && integration::barVisible(screen, shown);
+  log << "auto_hide_geometry " << barOk << " auto_hide_enabled " << integration::autoHide() << endl;
+  if (!barOk)
+    ++errors;
+  // Test routing without synthesizing any system keyboard or mouse input.
+  KBDLLHOOKSTRUCT event{};
+  bool routes = integration::acceptKey(event, false) && integration::acceptClick(0, false);
+  event.flags = LLKHF_INJECTED;
+  routes &= !integration::acceptKey(event, false) && integration::acceptKey(event, true);
+  event.dwExtraInfo = integration::releaseTag;
+  routes &= !integration::acceptKey(event, true);
+  event.dwExtraInfo = 0;
+  event.flags |= LLKHF_LOWER_IL_INJECTED;
+  routes &= !integration::acceptKey(event, true);
+  routes &= !integration::acceptClick(LLMHF_INJECTED, false) &&
+            integration::acceptClick(LLMHF_INJECTED, true) &&
+            !integration::acceptClick(LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED, true);
+  log << "remote_input_routing " << routes << endl;
+  if (!routes)
+    ++errors;
+  auto capture = [](DWORD flags, DWORD delay, bool ctrl, bool front, bool active, DWORD first) {
+    integration::PopupShortcut popup{active};
+    KBDLLHOOKSTRUCT four{first, 0, 0, 100}, escape{VK_ESCAPE, 0, flags, 100 + delay};
+    if (popup.cancelMenu(four, true, true))
+      return false;
+    return popup.cancelMenu(escape, ctrl, front) && !popup.cancelMenu(escape, ctrl, front);
+  };
+  bool shot = capture(LLKHF_INJECTED, 40, true, true, true, '4') &&
+              !capture(0, 40, true, true, true, '4') &&
+              !capture(LLKHF_INJECTED, 501, true, true, true, '4') &&
+              !capture(LLKHF_INJECTED, 40, false, true, true, '4') &&
+              !capture(LLKHF_INJECTED, 40, true, false, true, '4') &&
+              !capture(LLKHF_INJECTED, 40, true, true, false, '4') &&
+              !capture(LLKHF_INJECTED, 40, true, true, true, '5');
+  log << "popup_capture_shortcut " << shot << endl;
+  if (!shot)
+    ++errors;
   integration::Tap key;
   bool tapOk = key.down(VK_LWIN, false) && key.release(VK_LWIN) && !key.down(VK_RWIN, true);
   key.down(VK_RWIN, false);
   key.cancel();
   tapOk &= !key.release(VK_RWIN);
+  tapOk &= key.down(VK_LWIN, false) && !key.down(VK_RWIN, false) && !key.release(VK_LWIN);
+  tapOk &= key.down(VK_LWIN, false) && !key.down(VK_LWIN, false) && key.release(VK_LWIN);
   log << "standalone_start_button " << integration::foundButton() << " key_state_machine " << tapOk
       << " hooks_installed " << bool(integration::mouse || integration::keyboard) << endl;
   if (!tapOk || integration::mouse || integration::keyboard)
@@ -779,7 +1136,19 @@ int benchmark(double indexMs) {
       << " apps_with_jump_samples " << available << endl;
   if (!lib)
     ++errors;
-  bool placementOk = checkPlacement(log), optionsOk = checkOptions();
+  // Measure before the settings window triggers a centered taskbar animation.
+  bool placementOk = checkPlacement(log);
+  bool sizes = checkHomeRows(dir);
+  log << "home_rows_5_to_20 " << sizes << endl;
+  if (!sizes)
+    ++errors;
+  bool settingsDialog = checkPreferences();
+  log << "settings_reset_cancel_save " << settingsDialog << endl;
+  if (!settingsDialog)
+    ++errors;
+  bool rapid = rapidSearch();
+  log << "rapid_search " << rapid << endl;
+  bool optionsOk = checkOptions() && rapid;
   log << "placement_30_and_native " << placementOk << " options_roundtrip " << optionsOk << endl;
   if (!placementOk || !optionsOk)
     ++errors;
@@ -832,10 +1201,17 @@ bool pinSmoke() {
   ok = ok && pins::entries.size() == 10 && pins::findPath(apps[10].path) == 2 &&
        pins::findPath(apps[2].path) < 0;
   if (ok) {
-    auto point = [](int i) { return MAKELPARAM(px(90), px(28 + 36 * i)); };
+    auto point = [](int i) { return MAKELPARAM(px(90), px(26 + 38 * i)); };
     SendMessageW(win, WM_LBUTTONDOWN, MK_LBUTTON, point(2));
     SendMessageW(win, WM_MOUSEMOVE, MK_LBUTTON, point(6));
     ok = ok && dragging && drop == 6;
+    SendMessageW(win, WM_CANCELMODE, 0, 0);
+    pins::load();
+    ok &= !dragging && pressed == -1 && drop == -1 && pins::findPath(apps[10].path) == 2;
+    refresh();
+    SendMessageW(win, WM_LBUTTONDOWN, MK_LBUTTON, point(2));
+    SendMessageW(win, WM_MOUSEMOVE, MK_LBUTTON, point(6));
+    ok &= dragging && drop == 6;
     SendMessageW(win, WM_LBUTTONUP, 0, point(6));
     pins::load();
     refresh();

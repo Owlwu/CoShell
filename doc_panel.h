@@ -1,7 +1,8 @@
 #pragma once
 // Document rows share the launcher's hit testing, context menu and search focus.
 namespace panel {
-constexpr int capacity = 16;
+constexpr int top = 44, lineHeight = 22;
+int capacity() { return (contentBottom() - top) / lineHeight; }
 struct Line {
   Item item;
   bool heading, pinned;
@@ -17,7 +18,7 @@ View view;
 bool active() { return view.anchor >= 0; }
 int width = W;
 bool canPin() { return view.global || places::current.pinned; }
-int limit() { return max(0, int(view.lines.size()) - capacity); }
+int limit() { return max(0, int(view.lines.size()) - capacity()); }
 bool isDoc(int i) {
   return active() && i >= view.base && i < int(rows.size()) && rows[i].action == Launch;
 }
@@ -30,7 +31,8 @@ void resize() {
   if (active() && GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &mi))
     width = clamp(int(mi.rcWork.right - r.left) * 96 / dpi, W, 492);
   if (r.right - r.left != px(width))
-    SetWindowPos(win, nullptr, 0, 0, px(width), px(H), SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowPos(win, nullptr, 0, 0, px(width), px(menuHeight()),
+                 SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
 }
 void reset() {
   if (active()) {
@@ -43,6 +45,7 @@ void close() {
   int anchor = view.anchor;
   reset();
   hover = -1;
+  keyboardSelection = true;
   sel = max(0, anchor);
   layout();
   repaint();
@@ -71,13 +74,15 @@ void rebuild() {
 void appendRows() {
   view.base = int(rows.size());
   int right = width - 8;
-  for (int j = 0; j < capacity && view.start + j < int(view.lines.size()); ++j) {
+  for (int j = 0; j < capacity() && view.start + j < int(view.lines.size()); ++j) {
     auto &line = view.lines[view.start + j];
-    rows.push_back({box(264, 34 + j * 22, right - 264, 22), line.item, line.heading ? -1 : Launch});
+    rows.push_back({box(264, top + j * lineHeight, right - 264, lineHeight), line.item,
+                    line.heading ? -1 : Launch});
   }
   if (view.global || canPin())
-    rows.push_back({box(265, 389, right - 265, 22),
-                    {view.global ? L"打开最近项目文件夹" : L"固定其他文档…"},
+    rows.push_back({box(334, contentBottom() + 1, right - 334, 25),
+                    {right >= 444 ? (view.global ? L"打开最近项目文件夹" : L"固定其他文档…")
+                                  : (view.global ? L"最近文件夹" : L"固定文档…")},
                     PanelMore});
   rows.push_back({box(right - 23, 6, 23, 24), {L"\uE711"}, PanelClose});
 }
@@ -96,6 +101,9 @@ void show(Item app, int anchor, bool global = false) {
     if (places::current.frequent)
       next.frequent = documents::jumps(next.app, ADLT_FREQUENT);
   }
+  if (!global)
+    places::available[next.app.path] =
+        (!next.recent.empty() ? 1 : 0) | (!next.frequent.empty() ? 2 : 0);
   view = move(next);
   rebuild();
   hover = -1;
@@ -111,12 +119,23 @@ void changed(const wstring &path) {
     return !line.heading && places::samePath(line.item.path, path);
   });
   int n = found == view.lines.end() ? -1 : int(found - view.lines.begin());
-  if (n >= 0 && (n < view.start || n >= view.start + capacity))
+  if (n >= 0 && (n < view.start || n >= view.start + capacity()))
     view.start = min(limit(), max(0, n - 1));
   hover = -1;
   layout();
-  if (n >= 0)
+  if (n < 0 && !view.lines.empty()) {
+    n = clamp(view.start + sel - view.base, 1, int(view.lines.size()) - 1);
+    if (view.lines[n].heading)
+      ++n;
+  }
+  if (n >= 0) {
+    if (n >= view.start + capacity()) {
+      view.start = n - capacity() + 1;
+      layout();
+    }
     sel = view.base + n - view.start;
+  } else
+    sel = view.base;
   repaint();
 }
 void toggle(int i) {
@@ -148,28 +167,22 @@ bool key(WPARAM k) {
     n = k == VK_HOME ? 1 : last;
   else if (k == VK_UP || k == VK_DOWN || k == VK_PRIOR || k == VK_NEXT) {
     int step = k == VK_UP || k == VK_PRIOR ? -1 : 1;
-    n = clamp(n + step * ((k == VK_PRIOR || k == VK_NEXT) ? capacity : 1), 0, last);
+    n = clamp(n + step * ((k == VK_PRIOR || k == VK_NEXT) ? capacity() : 1), 0, last);
     if (view.lines[n].heading)
       n = max(1, n + step);
   } else
     return false;
-  scroll(clamp(view.start, n - capacity + 1, view.lines[n - 1].heading ? n - 1 : n));
+  scroll(clamp(view.start, n - capacity() + 1, view.lines[n - 1].heading ? n - 1 : n));
   sel = view.base + n - view.start;
   return true;
 }
 void draw(HDC dc) {
-  if (!view.global) {
-    if (auto h = icon(view.app, false))
-      DrawIconEx(dc, px(270), px(10), h, px(18), px(18), 0, nullptr, DI_NORMAL);
-  }
-  int x = view.global ? 270 : 294;
-  label(dc, box(x, 6, width - x - 35, 24), view.app.name, ink, normal);
-  fill(dc, box(269, 32, width - 280, 1), RGB(206, 206, 215));
   if (view.lines.empty())
-    label(dc, box(265, 164, width - 273, 28), L"暂无文档", ink, normal, true);
+    label(dc, box(265, contentBottom() / 2 - 30, width - 273, 28), L"暂无文档", ink, normal, true);
   if (limit()) {
-    int len = max(18, 352 * capacity / int(view.lines.size()));
-    int y = 34 + MulDiv(view.start, 352 - len, limit());
+    int span = capacity() * lineHeight;
+    int len = max(18, span * capacity() / int(view.lines.size()));
+    int y = top + MulDiv(view.start, span - len, limit());
     fill(dc, box(width - 6, y, 2, len), RGB(138, 138, 150));
   }
 }
@@ -178,13 +191,14 @@ void drawDoc(HDC dc, int i, bool highlighted) {
   auto &line = view.lines[view.start + i - view.base];
   if (auto h = icon(line.item, false))
     DrawIconEx(dc, r.left + px(4), r.top + px(3), h, px(16), px(16), 0, nullptr, DI_NORMAL);
-  r.left += px(25);
+  r.left += px(22);
   if (canPin()) {
     if (line.pinned || highlighted)
       label(dc, {r.right - px(24), r.top, r.right, r.bottom}, line.pinned ? L"\uE77A" : L"\uE718",
             line.pinned ? blue : ink, glyph, true);
-    r.right -= px(24);
+    if (line.pinned || highlighted)
+      r.right -= px(24);
   }
-  label(dc, r, line.item.name, ink, normal);
+  label(dc, r, documents::shorten(line.item.name, r.right - r.left), ink, menuFont);
 }
 } // namespace panel

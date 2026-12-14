@@ -1,4 +1,4 @@
-# CoShell
+# CoShell 1.0.1 正式版
 
 [开发交接](HANDOFF.md) · [体验验收清单](EXPERIENCE.md) · [测试记录](BENCHMARKS.md)
 
@@ -6,7 +6,7 @@ CoShell 是 Windows 11 x64 的双栏开始菜单，支持固定程序、最近�
 
 ## 安装版
 
-**1.0.1 更新**　针对全屏应用下任务栏右键菜单打不开、任务栏不自动收起的问题，CoShell 只在任务栏出现时短暂关联窗口。已安装 1.0.0 的用户可直接运行新版安装包，无需先卸载。确认向导显示「更新 CoShell 到 1.0.1」后继续，原有配置和登录任务会保留。请勿直接替换 EXE，否则卸载器无法核实主程序。
+**原地升级**　已安装 1.0.0 的用户可直接运行 `CoShell-Setup-x64.exe`。确认向导显示「更新 CoShell 到 1.0.1」后继续，原有配置和登录任务会保留。请勿直接替换 EXE，否则卸载器无法核实主程序。
 
 **首次安装**　双击 `out\Installer\CoShell-Setup-x64.exe`，使用当前 Windows 管理员账户授权。默认选中登录启动和管理员运行。安装程序在 `%ProgramFiles%\CoShell` 解压程序，创建当前账户的开始菜单入口，并从便携版复制菜单设置、固定项和显示名称到 `%LOCALAPPDATA%\CoShell.Installed`。配置目录需要支持 NTFS 数据流。安装时会关闭正在运行的 CoShell，请先保存设置。
 
@@ -16,13 +16,11 @@ CoShell 是 Windows 11 x64 的双栏开始菜单，支持固定程序、最近�
 
 请使用同一账户卸载。若已手工替换安装版主程序或修改登录任务，卸载器会停止并提示检查。请先恢复原文件或核实任务归属。无法原地升级时，先备份安装版配置，再决定是否卸载重装。
 
-安装包由源码构建，`out` 目录不随 Git 分发。运行 `.\installer\build.ps1` 构建单文件安装包。脚本下载并校验固定版本的 Inno Setup 和简体中文语言文件。再运行 `.\installer\test.ps1` 测试隔离安装和卸载。隔离测试不注册真实登录任务，也不访问日常版的启动目录。
+安装包由源码构建，`out` 目录不随 Git 分发。运行 `.\installer\build.ps1` 构建单文件安装包。脚本下载并校验固定版本的 Inno Setup 和简体中文语言文件。再运行 `.\installer\test.ps1` 测试隔离安装和卸载。隔离测试不注册真实登录任务，也不访问实际启动目录。
 
 ## 便携版
 
 **推荐搭配**　StartAllBack 保留任务栏透明、自动隐藏和布局等增强，关闭其增强开始菜单后再测试 CoShell 的两个入口。MToolBox 可继续管理资源管理器背景。CoShell 的透明度只作用于菜单。完全停用 StartAllBack 后，其任务栏效果不会由 CoShell 补上。
-
-**切换版本前注意**　不同便携版共用 `%LOCALAPPDATA%\CoShell`。旧版最多读取 10 个固定程序。已固定超过 10 个时，旧版重新保存固定列表可能丢失第 11 项及之后的程序。回退前请备份 `pins.txt` 和 `appearance.txt`。
 
 安装版与便携版共用一个普通实例。切换版本或启动模式前，请从托盘退出并等待原进程结束。否则双击新程序只会唤起原实例。
 
@@ -41,7 +39,7 @@ CoShell 是 Windows 11 x64 的双栏开始菜单，支持固定程序、最近�
 
 ## 开发目录
 
-从 [src/main.cpp](src/main.cpp) 查看启动流程和模块加载顺序，按[代码入口](HANDOFF.md#代码入口)定位具体功能。Windows 资源在 `resources/`，自动回归在 `tests/`，历史结果在 `benchmarks/`，可选生成工具在 `tools/`，第三方依赖和许可在 `vendor/`。仍在仓库根目录运行 `.\build.ps1`。
+从 [src/main.cpp](src/main.cpp) 查看启动流程和模块加载顺序，按[代码入口](HANDOFF.md#代码入口)定位具体功能。Windows 资源在 `resources/`，自动回归在 `tests/`，[正式版基准报告](benchmarks/benchmark-1.0.1.txt) 位于 `benchmarks/`，可选生成工具在 `tools/`，第三方依赖和许可在 `vendor/`。仍在仓库根目录运行 `.\build.ps1`。
 
 ## 安全预览与菜单操作
 
@@ -145,7 +143,7 @@ Get-Content .\build\Release\bench.txt
 
 ## 测试记录
 
-见 [历次基准测试与验证范围](BENCHMARKS.md)。
+见 [正式版测试结果与验证范围](BENCHMARKS.md)。
 
 ## 依赖
 

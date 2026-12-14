@@ -1,6 +1,6 @@
 #pragma once
 namespace search {
-#include "vendor/pinyin.inc"
+#include "pinyin.inc"
 wstring compact(const wstring &value) {
   wstring s;
   for (wchar_t c : lower(value))

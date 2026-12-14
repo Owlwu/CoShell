@@ -2,7 +2,7 @@
 
 [开发交接](HANDOFF.md) · [体验验收清单](EXPERIENCE.md) · [测试记录](BENCHMARKS.md)
 
-**当前阶段（2026-12-14）**　开始菜单主要功能已实现，第十三轮候选版 `DBD25BCC` 进入体验验收。尚待确认的差异和实机测试见[验收清单](EXPERIENCE.md)。`out\CoShell.exe` 是第六版后更新的日常版。体验候选版和最新 Win 键、开始按钮联调改动仅在 `build\Release\CoShell.exe`，构建不会自动更新日常版。
+**当前阶段（2026-12-14）**　开始菜单主要功能已实现，第十三轮功能候选版 `DBD25BCC` 已完成代码目录整理，当前构建为 `3A9D65C6`，仍处于体验验收阶段。尚待确认的差异和实机测试见[验收清单](EXPERIENCE.md)。`out\CoShell.exe` 是第六版后更新的日常版。体验候选版和最新 Win 键、开始按钮联调改动仅在 `build\Release\CoShell.exe`，构建不会自动更新日常版。
 
 **推荐搭配**　StartAllBack 保留任务栏透明、自动隐藏和布局等增强，关闭其增强开始菜单后再测试 CoShell 的两个入口。MToolBox 可继续管理资源管理器背景。CoShell 的透明度只作用于菜单。完全停用 StartAllBack 后，其任务栏效果不会由 CoShell 补上。
 
@@ -11,6 +11,10 @@
 普通实例跨路径只运行一份。切换版本或启动模式前运行 `out\CoShell.exe --exit`，等原进程退出。再次启动已运行的程序只会唤起现有实例。
 
 Windows 11 x64 独立开始菜单原型。使用 C++20、Win32、GDI 双缓冲和原生 EDIT 输入框。默认保留 Windows 键和开始按钮。无需修改任务栏、安装系统扩展或注册开机启动。
+
+## 开发目录
+
+从 [src/main.cpp](src/main.cpp) 查看启动流程和模块加载顺序，按[代码入口](HANDOFF.md#代码入口)定位具体功能。Windows 资源在 `resources/`，自动回归在 `tests/`，历史结果在 `benchmarks/`，可选生成工具在 `tools/`，第三方依赖和许可在 `vendor/`。仍在仓库根目录运行 `.\build.ps1`。
 
 ## 体验候选版预览
 
@@ -39,7 +43,7 @@ Windows 11 x64 独立开始菜单原型。使用 C++20、Win32、GDI 双缓冲�
 运行 `out\CoShell.exe`，无需管理员权限。点击外部或按 Esc 隐藏，Ctrl + Alt + 空格切换显示状态。按键冲突时，单击蓝色托盘图标或再次运行程序即可打开。右击托盘图标可退出，也可以运行 `out\CoShell.exe --exit`。
 
 - 输入文字搜索，↑ / ↓ 移动，Enter 打开，点 × 清空。“所有程序”按开始菜单的文件夹分组，点击文件夹可原地展开或收起，支持同时展开多个文件夹。默认高度下每屏最多 17 行，可用滚轮、拖动细滚动条或点击滑块上下的空白区域浏览。支持 ↑ / ↓、Page Up / Page Down 和 Home / End，底部“返回”固定显示。电源菜单中的关机和重启有二次确认，确认后会实际执行。
-- 程序列表扫描用户和公共开始菜单下的 .lnk 文件，启动时更新。初始 10 个程序的优先顺序见 main.cpp 中的 indexApps。设置搜索使用内置条目。后台读取 Windows AppsFolder 中有应用标识的打包程序，支持启动、搜索、图标及固定。若首页已固定打包应用，首次绘制会等待目录就绪，避免丢失固定项。更新应用后重启 CoShell 可刷新列表。
+- 程序列表扫描用户和公共开始菜单下的 .lnk 文件，启动时更新。初始 10 个程序的优先顺序见 src/programs/index.inl 中的 indexApps。设置搜索使用内置条目。后台读取 Windows AppsFolder 中有应用标识的打包程序，支持启动、搜索、图标及固定。若首页已固定打包应用，首次绘制会等待目录就绪，避免丢失固定项。更新应用后重启 CoShell 可刷新列表。
 - 文件搜索使用 Everything 默认实例。输入停顿 45 ms 后预览最多 4 个本地文件。默认筛选常见文档、媒体和压缩包，关键词带点号时放宽扩展名限制。查看更多结果可在 Everything 中查找。离线时仍可搜程序和设置。
 
 ## 最近项目、固定项目与自定义文件夹（第六版）
@@ -118,4 +122,4 @@ Get-Content .\build\Release\bench.txt
 
 仅使用 [Everything SDK](https://www.voidtools.com/support/everything/sdk/) 的 IPC 头文件，无需 SDK DLL。原始归档 SHA256 为 F5716D9513CCE6B462B5170A0A2E7E081E191D9BCAC6774F5DECC061497DF443。许可声明见 vendor/LICENSE.txt。
 
-拼音索引使用 [pinyin-data 0.16.1](https://github.com/mozillazg/pinyin-data/tree/056e333e26926c3f532519264ec32a6c71aafed2) 的字表，见 vendor/pinyin.LICENSE。vendor/pinyin.inc 已纳入源码，常规编译无需 Python 或下载。可选运行 python make_pinyin.py 基于固定校验和重新生成，覆盖基本区和扩展 A 中的 26,712 个汉字。
+拼音索引使用 [pinyin-data 0.16.1](https://github.com/mozillazg/pinyin-data/tree/056e333e26926c3f532519264ec32a6c71aafed2) 的字表，见 vendor/pinyin.LICENSE。vendor/pinyin.inc 已纳入源码，常规编译无需 Python 或下载。可选运行 python tools/make_pinyin.py 基于固定校验和重新生成，覆盖基本区和扩展 A 中的 26,712 个汉字。

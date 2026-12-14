@@ -12,9 +12,13 @@
 
 ### 交接时的版本与下一步
 
-- `107ee26` 是本轮开发的 Git 基线。下文各轮的八位构建编号均为可执行文件 SHA-256 前缀。最新 `build\Release\CoShell.exe` 为 `DBD25BCC`，交接时以 `--test-input` 运行。`out\CoShell.exe` 仍为 `0759D7CE`。旧版只读取前 10 个固定项，切换前参见 [README](README.md) 的备份提醒。
+- `107ee26` 是本轮开发的 Git 基线。下文各轮的八位构建编号均为可执行文件 SHA-256 前缀。目录整理后的 `build\Release\CoShell.exe` 为 `3A9D65C6`，交接时以 `--test-input` 运行。`out\CoShell.exe` 仍为 `0759D7CE`。旧版只读取前 10 个固定项，切换前参见 [README](README.md) 的备份提醒。
 - 首页、所有程序、文档与右键菜单、搜索与设置、入口联动均已实现。最近文档箭头数量与参考不同，需核对应用实际提供的记录。物理输入、任务栏收起、远程截图、多屏及菜单边缘仍需复核。以[验收清单](EXPERIENCE.md)为准，按反馈修复后再评估是否结束本阶段。
 - 下文按时间倒序保留历史测试环境。第八轮的开关状态和预览进程记录仅适用于当轮。未发布到日常版，未配置开机启动或永久入口。
+
+## 2026-12-14 目录整理 · 3A9D65C6
+
+功能基线为 Git `2062a37`。重新编译后已恢复入口测试进程，旧程序和当时的入口计数备份在 `build/entry-DBD25BCC-*`。仅整理工程，仍按第十三轮的清单验收。`build/` 也保存本机回退程序和历史样本，清理构建缓存时保留这些文件。重建测试截图可运行 `--bench`。
 
 ## 2026-12-14 第十三轮 · 首页数量与动态高度
 
@@ -44,8 +48,8 @@
 
 1. 必须先确认 StartAllBack 的增强开始菜单关闭且任务栏增强保留。用户截图里的增强开始菜单已开启，本轮未改开关，也未启动 `--test-input`。本机自动隐藏开启。只有用户确认允许调整后才可切换。仅入口联调时临时使用 `--test-input`，物理 Win、开始按钮、组合键、任务栏出现和收起都需人工复核。诊断文件旧统计不能套用到本版本。
 2. 候选版首页用 `documents.h` 后台探测 Windows 返回的文档记录。`bench.h` 的 referenceHome 仅在内存中排列参考的 9 个应用，未写入固定项。只有 ChatGPT 返回文档，少于参考图。保留 → 和右键进入空面板固定文件。应用专属跳转任务和自定义分类仍暂缓。
-3. `portrait.h` 支持应用图标，`program_tree.h` 支持 Modern 分组，`main.cpp` 内 power 为确认后执行的真实电源功能，联调只展开和取消。`appearance.h` 追加五个可选字段，旧配置按默认值补齐。设置中的系统入口默认关闭。
-4. 本机忽略目录下 `build\folders-expanded.png`、`build\r6-docs.png`、`build\r6-power.png`、`build\r6-right.png` 和 `build\r4-prefs.png` 是中间构建实窗样本，含个人信息，不纳入 Git。`build\Release\reference.bmp` 为内部绘制，缺头像、DWM 和原生输入框内容。其他未测项见体验清单。
+3. `portrait.h` 支持应用图标，`program_tree.h` 支持 Modern 分组，`src/shell/power.inl` 内 power 为确认后执行的真实电源功能，联调只展开和取消。`appearance.h` 追加五个可选字段，旧配置按默认值补齐。设置中的系统入口默认关闭。
+4. 本机忽略目录下 `build\folders-expanded.png`、`build\r6-docs.png`、`build\r6-power.png`、`build\r6-right.png` 和 `build\r4-prefs.png` 是中间构建实窗样本，含个人信息，不纳入 Git。`--bench` 生成的 `build\Release\reference.bmp` 为内部绘制，缺头像、DWM 和原生输入框内容。其他未测项见体验清单。
 
 ## 2026-12-14 首页第一轮（历史）
 
@@ -64,7 +68,7 @@
 
 前次完全停用 StartAllBack 后，运行的是未开启两个入口的日常版，不能据此判断测试版失效。本次整理文档时未检出 CoShell 进程，StartIsBack 的 Disabled 值为 0，单凭此值不能判断增强开始菜单是否开启。再次测试前核对实际进程、参数、模块开关和任务栏状态。
 
-普通实例跨路径互斥。切换前先退出并等待进程结束。结束入口测试后可直接用 `out\CoShell.exe --safe` 恢复。发布前备份当前 out 程序和本机配置，保留两个许可文件，发布后核对哈希。`out\backup-v5\CoShell.exe` 是更早的第五版备份。`build\ui-check` 只用于历史实窗检查。
+普通实例跨路径互斥。切换前先退出并等待进程结束。结束入口测试后可直接用 `out\CoShell.exe --safe` 恢复。发布前备份当前 out 程序和本机配置，保留两个许可文件，发布后核对哈希。`out\backup-v5\CoShell.exe` 是更早的第五版备份。`build\ui-check` 只用于历史实窗检查，旧编译输出已清理。
 
 ## PowerShell 复测
 
@@ -89,19 +93,20 @@ Start-Process .\out\CoShell.exe -ArgumentList '--safe'
 
 ## 代码入口
 
-| 文件 | 关注点 |
+本项目使用一个 C++ 编译单元。`src/main.cpp` 定义共用类型、状态和启动流程，按依赖顺序包含各模块。`.inl` 是从主文件拆出的实现片段，现有 `.h` 也含定义。新增文件需要在使用处之前包含，避免跨多个编译单元重复定义。CMake 自动列出 `src/` 下的头文件和实现片段供 IDE 导航。
+
+| 目录 | 从哪里开始 |
 | --- | --- |
-| main.cpp | 单实例、初始化、行布局、绘制、键鼠、拖动、WM_INITMENUPOPUP、定时器 6、7 和 WM_APP + 8 |
-| places.h | 右栏默认值、显示模式、文档固定、持久化、左栏展开状态 |
-| place_editor.h、settings.rc、preferences.h | “开始菜单项目…”按钮 124、对话框 103、配置副本与保存 |
-| program_tree.h | “所有程序”目录合并、层级与展开状态，滚动及键盘操作在 main.cpp 的 programs 中 |
-| doc_panel.h | 主窗口右栏应用与全局文档、图钉、滚动、键盘、自动加宽和恢复 |
-| flyouts.h | Popup、按需枚举文件夹、文档面板入口、图标释放、go 和 watch |
-| documents.h、menu_actions.h | 最近记录、应用最近与常用列表、右键操作 |
-| pins.h、library.h、shortcuts.h | 首页固定、导入、别名与快捷方式 |
-| catalog.h、search.h、results.h | 应用与设置目录、拼音排序、结果呈现。Everything IPC 另见 main.cpp |
-| appearance.h、integration.h | 外观与选项、可选系统入口 |
-| bench.h | placesCheck、临时测试数据、基准与冒烟检查 |
+| [src/app](src/app) | `messages.inl` 处理窗口消息和定时器，`window.inl` 管理定位、DPI、显示与隐藏 |
+| [src/menu](src/menu) | `layout.inl` 生成行和点击区域，`render.inl` 绘制菜单，`activation.inl` 和 `keyboard.inl` 分发操作，`menu_actions.h` 处理拖放与右键，`places.h` 和 `flyouts.h` 管理右栏与弹出菜单 |
+| [src/programs](src/programs) | `index.inl` 和 `catalog.h` 负责程序索引，`pins.h`、`library.h`、`shortcuts.h` 管理固定项和导入，`program_tree.h`、`viewport.inl`、`navigation.inl` 负责目录展开和滚动 |
+| [src/documents](src/documents) | `documents.h` 读取最近与常用文档，`doc_panel.h` 管理面板、固定及键盘导航 |
+| [src/search](src/search) | `search.h` 负责拼音与排序，`query.inl` 管理 Everything IPC 和过期回复，`results.h` 绘制匹配结果 |
+| [src/settings](src/settings) | `appearance.h` 保存选项并处理透明合成，`preferences.h` 和 `place_editor.h` 管理两个设置窗口 |
+| [src/shell](src/shell) | `integration.h` 管理 Win 键、开始按钮和任务栏联动，`tray.inl`、`power.inl`、`launch.inl` 管理托盘、电源和启动 |
+| [src/ui](src/ui) | `drawing.inl`、`icons.inl`、`surface.inl` 和 `portrait.h` 处理绘图、图标、双缓冲与头像 |
+| [resources](resources) | `settings.rc` 定义对话框与控件编号，`CoShell.manifest` 声明 Windows 兼容性 |
+| [tests/bench.h](tests/bench.h) | 基准、临时配置和固定列表测试。冒烟入口在 `src/main.cpp`，历史报告见 [benchmarks](benchmarks) |
 
 ## 持久化和待核对问题
 

@@ -3,3 +3,5 @@
 /out/
 /local/
 *.user
+/.idea/
+/cmake-build-*/

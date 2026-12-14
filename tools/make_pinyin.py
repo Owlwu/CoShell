@@ -6,7 +6,8 @@ from urllib.request import urlopen
 
 rev = "056e333e26926c3f532519264ec32a6c71aafed2"
 sha = "57f110a03bf8f67a445fc3be2f61dad87bef172f2e9a73ebc3519a2e938d6d0f"
-source = Path("build/pinyin.txt")
+root = Path(__file__).resolve().parents[1]
+source = root / "build/pinyin.txt"
 data = source.read_bytes() if source.exists() else urlopen(
     f"https://raw.githubusercontent.com/mozillazg/pinyin-data/{rev}/pinyin.txt",timeout=30
 ).read()
@@ -25,7 +26,7 @@ for line in data.decode("utf8").splitlines():
     word = unicodedata.normalize("NFD",raw).replace("u\u0308","v").encode("ascii","ignore").decode()
     table[index] = words.setdefault(word,len(words))
 
-with Path("vendor/pinyin.inc").open("w",encoding="ascii",newline="\n") as out:
+with (root / "vendor/pinyin.inc").open("w",encoding="ascii",newline="\n") as out:
     print("// Derived from mozillazg/pinyin-data 0.16.1. See pinyin.LICENSE and make_pinyin.py.",file=out)
     print('constexpr const wchar_t* syllables[] = {',file=out)
     for word in words:

@@ -2,6 +2,7 @@
 namespace preferences {
 HWND dialog = nullptr;
 appearance::Options pending;
+startup::State initialStartup;
 constexpr COLORREF colors[] = {RGB(235, 230, 252), base, RGB(218, 237, 253)};
 void populate(HWND h) {
   SendDlgItemMessageW(h, 131, CB_SETCURSEL, pending.homeRows - pins::minRows, 0);
@@ -31,6 +32,15 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_INITDIALOG) {
     dialog = h;
     pending = appearance::current;
+    initialStartup = startup::inspect(startup::shortcut());
+    if (initialStartup == startup::State::conflict) {
+      EnableWindow(GetDlgItem(h, 132), FALSE);
+      SetDlgItemTextW(h, 133, L"请检查启动文件夹中的 CoShell.lnk");
+    } else if (initialStartup != startup::State::off) {
+      CheckDlgButton(h, 132, BST_CHECKED);
+      if (initialStartup == startup::State::legacy)
+        SetDlgItemTextW(h, 133, L"保存后将更新为当前版本并在托盘运行");
+    }
     auto add = [&](int id, LPCWSTR v) { SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, LPARAM(v)); };
     for (auto v : {L"浅紫", L"雾灰", L"冰蓝", L"自定义"})
       add(111, v);
@@ -86,6 +96,13 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
       MessageBoxW(h, L"保存失败，请检查本地配置目录的权限。", L"CoShell", MB_ICONERROR);
       return TRUE;
     }
+    bool enable = IsDlgButtonChecked(h, 132) == BST_CHECKED;
+    if (initialStartup != startup::State::conflict &&
+        initialStartup != (enable ? startup::State::current : startup::State::off) &&
+        !startup::save(startup::shortcut(), enable)) {
+      MessageBoxW(h, L"无法更新自启动快捷方式，请检查启动文件夹。", L"CoShell", MB_ICONERROR);
+      return TRUE;
+    }
     appearance::current = pending;
     DestroyWindow(h);
     if (!bench) {
@@ -121,6 +138,7 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   if (id == 120) {
     pending = {};
+    CheckDlgButton(h, 132, BST_UNCHECKED);
     populate(h);
     return TRUE;
   }

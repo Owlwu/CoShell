@@ -113,7 +113,7 @@ void apply() {
 }
 // Both columns use the same tint on the home screen.
 // The search pane, icons and type remain opaque even with a white custom color.
-void composite(DWORD *bits, int w, int h, bool home) {
+void composite(DWORD *bits, int w, int h, bool home, const DWORD *mask) {
   auto c = surface();
   auto premultiply = [](DWORD rgb, DWORD alpha) {
     return (alpha << 24) | RGB(GetRValue(rgb) * alpha / 255, GetGValue(rgb) * alpha / 255,
@@ -138,6 +138,18 @@ void composite(DWORD *bits, int w, int h, bool home) {
         pixel = tint;
       else
         pixel |= 0xff000000;
+      if (mask && mask[y * w + x]) {
+        // DWM needs one coverage value for all channels over an unknown backdrop.
+        DWORD m = mask[y * w + x];
+        DWORD coverage = (GetRValue(m) + 2 * GetGValue(m) + GetBValue(m) + 2) / 4;
+        auto over = [coverage](DWORD fg, DWORD bg) {
+          return (fg * coverage + bg * (255 - coverage) + 127) / 255;
+        };
+        DWORD fg = bgr(ink);
+        pixel = (over(255, pixel >> 24) << 24) |
+                RGB(over(fg & 255, pixel & 255), over((fg >> 8) & 255, (pixel >> 8) & 255),
+                    over(fg >> 16, (pixel >> 16) & 255));
+      }
     }
   }
 }

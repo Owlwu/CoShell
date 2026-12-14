@@ -28,10 +28,16 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (edit && normal) {
       int width = px(panel::width), height = px(menuHeight());
       if (surface.prepare(out, width, height)) {
+        if (appearance::active && inkMask.prepare(out, width, height)) {
+          PatBlt(inkMask.dc, 0, 0, width, height, BLACKNESS);
+          SetBkMode(inkMask.dc, TRANSPARENT);
+        } else {
+          inkMask.release();
+        }
         draw(surface.dc);
         if (appearance::active) {
           GdiFlush();
-          appearance::composite(surface.bits, width, height, query.empty());
+          appearance::composite(surface.bits, width, height, query.empty(), inkMask.bits);
         }
         BitBlt(out, 0, 0, width, height, surface.dc, 0, 0, SRCCOPY);
       } else
@@ -267,12 +273,14 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (!w) {
       places::stopHover();
       surface.release();
+      inkMask.release();
       portrait::hide();
       integration::releaseBar();
     }
     break;
   case WM_DESTROY:
     surface.release();
+    inkMask.release();
     integration::releaseBar();
     integration::stop();
     if (tray.hIcon) {

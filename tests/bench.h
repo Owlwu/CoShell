@@ -50,10 +50,23 @@ void snapshot(fs::path path) {
   DeleteDC(dc);
   ReleaseDC(win, out);
 }
-// Probe only the two empty margins over our own black and white test windows.
+// Check antialiased strokes in the right column and both margins over black and white.
 bool checkTransparency(ostream &log) {
   if (!appearance::active)
     return true;
+  UpdateWindow(win);
+  int edges = 0;
+  DWORD backgroundAlpha = (appearance::current.opacity * 255 + 50) / 100;
+  for (int y = px(52); y < px(contentBottom()) && y < inkMask.height; ++y)
+    for (int x = px(293); x < inkMask.width; ++x) {
+      int i = y * inkMask.width + x;
+      DWORD alpha = surface.bits[i] >> 24;
+      if (inkMask.bits[i] && alpha > backgroundAlpha && alpha < 255)
+        ++edges;
+    }
+  log << "right_column_antialiased_pixels " << edges << endl;
+  if (!edges)
+    return false;
   RECT r{};
   GetWindowRect(win, &r);
   int samples[2][2]{};
@@ -84,6 +97,22 @@ bool checkTransparency(ostream &log) {
   return samples[1][0] > samples[0][0] + 25 && samples[1][1] > samples[0][1] + 25;
 }
 // Exercise settings in a private temporary file and render every mode on the same popup.
+bool checkStartup() {
+  wchar_t dir[MAX_PATH]{}, tmp[MAX_PATH]{};
+  if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"csl", 0, tmp))
+    return false;
+  fs::path path = wstring(tmp) + L".lnk";
+  if (!MoveFileW(tmp, path.c_str())) {
+    DeleteFileW(tmp);
+    return false;
+  }
+  using namespace startup;
+  bool ok = inspect(path) == State::conflict && !save(path, false) && DeleteFileW(path.c_str()) &&
+            inspect(path) == State::off && save(path, true) && inspect(path) == State::current &&
+            save(path, true) && save(path, false) && inspect(path) == State::off;
+  DeleteFileW(path.c_str());
+  return ok;
+}
 bool checkAppearance(ostream &log) {
   using appearance::Options;
   wchar_t dir[MAX_PATH]{}, tmp[MAX_PATH]{};
@@ -109,16 +138,21 @@ bool checkAppearance(ostream &log) {
       pass &= !appearance::active && outer == appearance::footer(opt.tint);
     if (appearance::active) {
       auto buffer = vector<DWORD>(px(W) * px(menuHeight()), 0xffffff);
-      appearance::composite(buffer.data(), px(W), px(menuHeight()), false);
+      appearance::composite(buffer.data(), px(W), px(menuHeight()), false, nullptr);
       pass &= buffer[px(150) * px(W) + px(170)] == 0xffffffff;
       auto tint = appearance::surface();
       buffer.assign(buffer.size(), RGB(GetBValue(tint), GetGValue(tint), GetRValue(tint)));
       auto foot = appearance::footer(tint);
       fill(buffer.begin() + px(417) * px(W), buffer.end(),
            RGB(GetBValue(foot), GetGValue(foot), GetRValue(foot)));
-      appearance::composite(buffer.data(), px(W), px(menuHeight()), true);
+      vector<DWORD> mask(buffer.size());
+      mask[1] = RGB(0, 128, 255);
+      mask[2] = 0xffffff;
+      appearance::composite(buffer.data(), px(W), px(menuHeight()), true, mask.data());
       auto alpha = [&](int x, int y) { return int(buffer[px(y) * px(W) + px(x)] >> 24); };
       int expected = (opt.opacity * 255 + 50) / 100;
+      pass &= (buffer[1] >> 24) == DWORD((255 * 128 + expected * 127 + 127) / 255) &&
+              buffer[2] == (0xff000000 | RGB(GetBValue(ink), (ink >> 8) & 255, ink & 255));
       pass &= alpha(100, 150) == expected && alpha(320, 150) == expected && alpha(55, 440) == 255 &&
               alpha(260, 440) == expected;
     }
@@ -319,7 +353,8 @@ bool checkPreferences() {
     click(126);
     click(128);
     click(120);
-    bool ok = preferences::pending == appearance::Options{};
+    bool ok = preferences::pending == appearance::Options{} && startup::shortcut().empty() &&
+              !IsWindowEnabled(GetDlgItem(h, 132));
     for (int i = 126; i <= 130; ++i)
       click(i);
     ok &= SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0) == 10 - pins::minRows;
@@ -1154,7 +1189,9 @@ int benchmark(double indexMs) {
     ++errors;
   bool ranking = checkSearch(), themes = checkAppearance(log);
   log << "ranking_fixtures " << ranking << " theme_roundtrip " << themes << endl;
-  if (!ranking || !themes)
+  bool startupOk = checkStartup();
+  log << "startup_shortcut " << startupOk << endl;
+  if (!ranking || !themes || !startupOk)
     ++errors;
   hide();
   pump();

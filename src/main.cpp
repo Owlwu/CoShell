@@ -145,6 +145,7 @@ void stopHover();
 #include "programs/viewport.inl"
 #include "menu/layout.inl"
 #include "search/query.inl"
+#include "ui/surface.inl"
 #include "ui/drawing.inl"
 #include "search/results.h"
 #include "ui/icons.inl"
@@ -156,6 +157,7 @@ void stopHover();
 int hit(LPARAM l);
 #include "menu/flyouts.h"
 #include "programs/shortcuts.h"
+#include "settings/startup.h"
 #include "settings/preferences.h"
 #include "shell/power.inl"
 #include "menu/activation.inl"
@@ -163,7 +165,6 @@ int hit(LPARAM l);
 #include "programs/navigation.inl"
 #include "menu/keyboard.inl"
 #include "shell/tray.inl"
-#include "ui/surface.inl"
 #include "app/messages.inl"
 
 #include "../tests/bench.h"
@@ -173,9 +174,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   integration::trial = wstring(cmd) == L"--test-input";
   smoke = wstring(cmd) == L"--smoke";
   bench = wstring(cmd) == L"--bench";
+  const bool background = wstring(cmd) == L"--startup";
   auto cls = bench ? L"CoShell.Benchmark"
                    : (wstring(cmd) == L"--smoke" ? L"CoShell.Smoke" : L"CoShell.Launcher");
   if (HWND prev = FindWindowW(cls, nullptr)) {
+    if (background)
+      return 0;
     if (!bench) {
       DWORD pid = 0;
       GetWindowThreadProcessId(prev, &pid);
@@ -276,7 +280,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   integration::apply();
   if (integration::trial)
     integration::stats.begin();
-  if (!hot && !bench && wstring(cmd) != L"--smoke")
+  if (!hot && !bench && !smoke && !background)
     MessageBoxW(win, L"Ctrl + Alt + 空格已被占用，可再次运行 CoShell.exe 唤起菜单。", L"CoShell",
                 MB_ICONINFORMATION);
   if (smoke || wstring(cmd) == L"--settings")
@@ -285,7 +289,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     SetTimer(win, 3, 40, nullptr);
   if (wstring(cmd) == L"--settings")
     PostMessageW(win, WM_APP + 7, 0, 0);
-  else if (!integration::trial)
+  else if (!integration::trial && !background)
     openMenu();
   int result = 0;
   if (smoke) {

@@ -1,5 +1,5 @@
 #pragma once
-// Keep a single top-down DIB while the menu is open. Release it on hide so
+// Keep top-down DIBs while the menu is open. Release them on hide so
 // the resident process does not hold high-DPI pixel buffers between sessions.
 struct PaintSurface {
   HDC dc{};
@@ -34,4 +34,4 @@ struct PaintSurface {
     height = h;
     return true;
   }
-} surface;
+} surface, inkMask;

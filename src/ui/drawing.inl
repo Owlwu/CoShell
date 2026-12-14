@@ -17,6 +17,12 @@ void roundBox(HDC dc, RECT r, COLORREF c, COLORREF edge, int radius = 6) {
   SelectObject(dc, p);
 }
 void label(HDC dc, RECT r, const wstring &s, COLORREF c, HFONT f, bool center) {
+  // Search results use clipped, overlapping runs on an opaque pane.
+  if (dc == surface.dc && inkMask.dc && c == ink &&
+      (query.empty() || r.top >= px(menuHeight() - 47))) {
+    dc = inkMask.dc;
+    c = paper;
+  }
   auto old = SelectObject(dc, f);
   SetTextColor(dc, c);
   DrawTextW(dc, s.c_str(), -1, &r,

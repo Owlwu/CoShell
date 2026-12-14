@@ -1,7 +1,47 @@
+# Local builds, distribution copies and private test data
 /build/
-/.vs/
+/build-*/
+/cmake-build-*/
 /out/
 /local/
-*.user
+
+# IDE state and machine-specific CMake presets
+/.vs/
 /.idea/
-/cmake-build-*/
+*.user
+*.suo
+/CMakeUserPresets.json
+
+# CMake and MSVC output from an in-source build
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/Makefile
+/build.ninja
+/.ninja_*
+/*.vcxproj
+/*.vcxproj.filters
+/CoShell.sln
+/CoShell.slnx
+/*.dir/
+/x64/
+/Debug/
+/Release/
+/RelWithDebInfo/
+/MinSizeRel/
+/CoShell.exe
+/*.obj
+/*.pdb
+/*.ilk
+/*.res
+
+# Diagnostics written beside a root-level CoShell.exe
+/smoke.txt
+/bench.txt
+/input-test.txt
+/*.bmp
+
+# Python tooling
+__pycache__/
+*.pyc
+/.venv/

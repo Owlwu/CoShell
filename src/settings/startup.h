@@ -13,6 +13,22 @@ fs::path executable() {
   DWORD n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
   return n && n < ARRAYSIZE(path) ? fs::path(path) : fs::path{};
 }
+bool requestAdmin(const wchar_t *args) {
+  auto exe = executable();
+  if (exe.empty() || IsUserAnAdmin())
+    return false;
+  SHELLEXECUTEINFOW launch{sizeof(launch)};
+  launch.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  launch.lpVerb = L"runas";
+  launch.lpFile = exe.c_str();
+  launch.lpParameters = args;
+  launch.nShow = SW_SHOWNORMAL;
+  if (ShellExecuteExW(&launch))
+    return true;
+  if (GetLastError() != ERROR_CANCELLED)
+    MessageBoxW(nullptr, L"无法请求管理员权限。", L"CoShell", MB_ICONWARNING);
+  return false;
+}
 State inspect(const fs::path &path) {
   if (path.empty())
     return State::conflict;
@@ -22,8 +38,8 @@ State inspect(const fs::path &path) {
   catalog::ComPtr<IShellLinkW> link;
   catalog::ComPtr<IPersistFile> file;
   wchar_t target[32768]{}, args[1024]{};
-  if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                              IID_PPV_ARGS(&link))) ||
+  if (FAILED(
+          CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
       FAILED(link.As(&file)) || FAILED(file->Load(path.c_str(), STGM_READ)) ||
       link->GetPath(target, ARRAYSIZE(target), nullptr, SLGP_RAWPATH) != S_OK ||
       FAILED(link->GetArguments(args, ARRAYSIZE(args))) ||
@@ -43,8 +59,9 @@ bool save(const fs::path &path, bool enable) {
   auto exe = executable();
   catalog::ComPtr<IShellLinkW> link;
   catalog::ComPtr<IPersistFile> file;
-  if (exe.empty() || FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                                            IID_PPV_ARGS(&link))) ||
+  if (exe.empty() ||
+      FAILED(
+          CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
       FAILED(link.As(&file)) || FAILED(link->SetPath(exe.c_str())) ||
       FAILED(link->SetWorkingDirectory(exe.parent_path().c_str())) ||
       FAILED(link->SetArguments(L"--startup")))

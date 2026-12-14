@@ -44,20 +44,10 @@ bool write(const wstring &path, Entry e) {
     next[path] = e;
   else
     next.erase(path);
-  error_code ec;
-  fs::create_directories(file.parent_path(), ec);
-  if (ec)
-    return false;
-  auto tmp = file;
-  tmp += L".tmp";
-  ofstream out(tmp, ios::binary | ios::trunc);
-  if (!out)
-    return false;
+  ostringstream out;
   for (auto &[p, v] : next)
     out << v.external << " " << quoted(encode(p)) << " " << quoted(encode(v.label)) << "\n";
-  out.close();
-  if (!out ||
-      !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+  if (!out || !installed::save(file, out.str()))
     return false;
   records = move(next);
   return true;

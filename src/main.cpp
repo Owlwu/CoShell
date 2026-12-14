@@ -94,6 +94,7 @@ wstring folder(REFKNOWNFOLDERID id) {
 }
 
 // Implementation fragments share this translation unit. Keep dependency order.
+#include "settings/installed.h"
 #include "programs/index.inl"
 #include "programs/pins.h"
 void hide();
@@ -158,6 +159,7 @@ int hit(LPARAM l);
 #include "menu/flyouts.h"
 #include "programs/shortcuts.h"
 #include "settings/startup.h"
+#include "settings/scheduled.h"
 #include "settings/preferences.h"
 #include "shell/power.inl"
 #include "menu/activation.inl"
@@ -173,7 +175,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   integration::trial = wstring(cmd) == L"--test-input";
   smoke = wstring(cmd) == L"--smoke";
-  bench = wstring(cmd) == L"--bench";
+  const bool testFallback = wstring(cmd) == L"--test-start-fallback";
+  bench = testFallback || wstring(cmd) == L"--bench";
+  installed::detect();
+  if (installed::active && (!wcscmp(cmd, L"--setup-admin") || !wcscmp(cmd, L"--setup-normal"))) {
+    if (!IsUserAnAdmin())
+      return 7;
+    auto file = installed::root / L"appearance.txt";
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+      return 7;
+    auto options = appearance::read(installed::root.parent_path() / L"CoShell" / L"appearance.txt");
+    options.admin = !wcscmp(cmd, L"--setup-admin");
+    return appearance::save(file, options) ? 0 : 7;
+  }
+  if (installed::active && wstring_view(cmd).starts_with(L"--login-")) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok = false;
+    for (auto mode : {scheduled::Mode::off, scheduled::Mode::normal, scheduled::Mode::admin})
+      if (!wcscmp(cmd, scheduled::command(mode)) || cmd == wstring(scheduled::command(mode)) + L"-new")
+        ok = scheduled::Login{}.set(mode, wstring_view(cmd).ends_with(L"-new"));
+    CoUninitialize();
+    return ok ? 0 : 7;
+  }
   const bool background = wstring(cmd) == L"--startup";
   auto cls = bench ? L"CoShell.Benchmark"
                    : (wstring(cmd) == L"--smoke" ? L"CoShell.Smoke" : L"CoShell.Launcher");
@@ -184,17 +207,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
       DWORD pid = 0;
       GetWindowThreadProcessId(prev, &pid);
       AllowSetForegroundWindow(pid);
-      PostMessageW(prev,
-                   wstring(cmd) == L"--exit"
-                       ? WM_CLOSE
-                       : (wstring(cmd) == L"--settings" ? WM_APP + 7 : WM_APP + 5),
-                   0, 0);
+      const wchar_t *action = wstring(cmd) == L"--exit" ? L"--exit"
+                              : wstring(cmd) == L"--settings" ? L"--settings" : L"";
+      UINT message = !*action ? WM_APP + 5 : !wcscmp(action, L"--exit") ? WM_CLOSE : WM_APP + 7;
+      if (!PostMessageW(prev, message, 0, 0) && GetLastError() == ERROR_ACCESS_DENIED)
+        startup::requestAdmin(action);
     }
     return 0;
   }
   if (wstring(cmd) == L"--exit")
     return 0;
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  if (!IsUserAnAdmin() && (!*cmd || background || !wcscmp(cmd, L"--settings"))) {
+    auto dir = installed::root;
+    if (!dir.empty() && appearance::read(dir / L"appearance.txt").admin &&
+        startup::requestAdmin(cmd)) {
+      CoUninitialize();
+      return 0;
+    }
+  }
   catalog::start();
   if (wstring(cmd) == L"--test-calculator") {
     catalog::merge();
@@ -237,9 +268,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   indexApps();
 
   catalog::moreSettings();
-  auto local = folder(FOLDERID_LocalAppData);
+  auto local = installed::root;
   if (!local.empty())
-    pins::file = fs::path(local) / L"CoShell" / L"pins.txt";
+    pins::file = local / L"pins.txt";
   if (!local.empty())
     library::file = pins::file.parent_path() / L"library.txt";
   places::root = pins::file.parent_path();
@@ -289,7 +320,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     SetTimer(win, 3, 40, nullptr);
   if (wstring(cmd) == L"--settings")
     PostMessageW(win, WM_APP + 7, 0, 0);
-  else if (!integration::trial && !background)
+  else if (!integration::trial && !background && !testFallback)
     openMenu();
   int result = 0;
   if (smoke) {
@@ -341,7 +372,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     result = ok ? 0 : 4;
     DestroyWindow(win);
   } else if (bench) {
-    result = benchmark(indexMs);
+    result = testFallback ? (checkStartFallback() ? 0 : 6) : benchmark(indexMs);
     DestroyWindow(win);
   } else {
     MSG msg;

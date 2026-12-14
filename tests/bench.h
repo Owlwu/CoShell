@@ -6,6 +6,39 @@ void pump() {
     DispatchMessageW(&msg);
   }
 }
+// Opt-in desktop test. Exercise the real Start UI without sending global keys.
+bool checkStartFallback() {
+  auto owner = CreateWindowW(L"STATIC", L"CoShell test", WS_POPUP, 10, 10, 12, 12, nullptr,
+                             nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!owner)
+    return false;
+  ShowWindow(owner, SW_SHOW);
+  SetForegroundWindow(owner);
+  pump();
+  auto &pending = integration::fallback;
+  pending.begin();
+  bool ok = pending.deadline && !pending.poll();
+  pending.cancel();
+  ok &= !pending.poll() && !pending.deadline && !pending.closing;
+  pending.begin();
+  pending.deadline = GetTickCount64();
+  ok &= !pending.poll() && !pending.deadline;
+  pending.begin();
+  if (ok && pending.deadline && !integration::nativeStart(GetForegroundWindow())) {
+    DefWindowProcW(owner, WM_SYSCOMMAND, SC_TASKLIST, 0);
+    auto start = GetTickCount64();
+    while (GetTickCount64() - start < 1500) {
+      pump();
+      Sleep(5);
+    }
+    ok = !pending.deadline && IsWindowVisible(win) && GetForegroundWindow() == win &&
+         GetFocus() == edit;
+  } else
+    ok = false;
+  pending.cancel();
+  DestroyWindow(owner);
+  return ok;
+}
 double ticks(FILETIME f) {
   return (double(f.dwHighDateTime) * 4294967296. + f.dwLowDateTime) / 10000.;
 }
@@ -97,6 +130,21 @@ bool checkTransparency(ostream &log) {
   return samples[1][0] > samples[0][0] + 25 && samples[1][1] > samples[0][1] + 25;
 }
 // Exercise settings in a private temporary file and render every mode on the same popup.
+bool checkProfileOwnership() {
+  wchar_t dir[MAX_PATH]{}, name[MAX_PATH]{};
+  if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"csp", 0, name))
+    return false;
+  bool ok = !installed::writeFile(name, "foreign", true) && DeleteFileW(name) &&
+            installed::writeFile(name, "abc", true);
+  string hash;
+  ifstream(installed::stamp(name)) >> hash;
+  ok &= hash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
+        installed::writeFile(name, "", true) && installed::writeFile(name, "new", true);
+  ofstream(name, ios::binary) << "edited";
+  ok &= !installed::writeFile(name, "replacement", true);
+  DeleteFileW(name);
+  return ok;
+}
 bool checkStartup() {
   wchar_t dir[MAX_PATH]{}, tmp[MAX_PATH]{};
   if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"csl", 0, tmp))
@@ -352,9 +400,12 @@ bool checkPreferences() {
     selectRows(5);
     click(126);
     click(128);
+    click(134);
+    bool adminChecked = preferences::pending.admin;
     click(120);
-    bool ok = preferences::pending == appearance::Options{} && startup::shortcut().empty() &&
+    bool ok = adminChecked && preferences::pending == appearance::Options{} && startup::shortcut().empty() &&
               !IsWindowEnabled(GetDlgItem(h, 132));
+    click(134);
     for (int i = 126; i <= 130; ++i)
       click(i);
     ok &= SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0) == 10 - pins::minRows;
@@ -372,7 +423,7 @@ bool checkPreferences() {
   bool ok = test(IDCANCEL) && appearance::current == original && fs::file_size(file) == 0;
   ok &= test(IDOK) && appearance::read(file) == appearance::current &&
         appearance::current.homeRows == 14 && appearance::current.largePrograms &&
-        !appearance::current.modernFolder;
+        !appearance::current.modernFolder && appearance::current.admin;
   appearance::current = original;
   appearance::path = saved;
   DeleteFileW(file);
@@ -1110,6 +1161,22 @@ int benchmark(double indexMs) {
                integration::barTop(screen, hidden, false) == -2 &&
                !integration::barVisible(screen, hidden) && integration::barVisible(screen, shown);
   log << "auto_hide_geometry " << barOk << " auto_hide_enabled " << integration::autoHide() << endl;
+  // Use our own hidden popup as a stand-in. Do not change Explorer's state.
+  auto testBar = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                               GetModuleHandleW(nullptr), nullptr);
+  if (testBar && !GetWindow(win, GW_OWNER)) {
+    SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(testBar));
+    barOk &= GetWindow(win, GW_OWNER) == testBar;
+    integration::revealed = testBar;
+    integration::revealUntil = GetTickCount64();
+    integration::checkBar();
+    barOk &= !integration::revealed && !GetWindow(win, GW_OWNER);
+  } else {
+    barOk = false;
+  }
+  if (testBar)
+    DestroyWindow(testBar);
+  log << "taskbar_detach " << barOk << endl;
   if (!barOk)
     ++errors;
   // Test routing without synthesizing any system keyboard or mouse input.
@@ -1190,6 +1257,15 @@ int benchmark(double indexMs) {
   bool ranking = checkSearch(), themes = checkAppearance(log);
   log << "ranking_fixtures " << ranking << " theme_roundtrip " << themes << endl;
   bool startupOk = checkStartup();
+  bool ownership = checkProfileOwnership();
+  log << "profile_ownership " << ownership << endl;
+  if (!ownership)
+    ++errors;
+  bool taskOk = scheduled::Login{}.validate(scheduled::Mode::normal) &&
+                scheduled::Login{}.validate(scheduled::Mode::admin);
+  log << "login_task_validation " << taskOk << endl;
+  if (!taskOk)
+    ++errors;
   log << "startup_shortcut " << startupOk << endl;
   if (!ranking || !themes || !startupOk)
     ++errors;

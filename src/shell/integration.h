@@ -59,6 +59,85 @@ struct Tap {
     return result;
   }
 } tap;
+// A higher-integrity foreground app can prevent SendInput from completing.
+// Let Windows release Win normally, then wait briefly for Start to own focus.
+bool cloaked(HWND);
+bool ownedBy(HWND h, LPCWSTR exe) {
+  DWORD pid = 0;
+  if (!h || !GetWindowThreadProcessId(h, &pid))
+    return false;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process)
+    return false;
+  wchar_t path[MAX_PATH]{};
+  DWORD size = ARRAYSIZE(path);
+  bool match = QueryFullProcessImageNameW(process, 0, path, &size) &&
+               !_wcsicmp(fs::path(path).filename().c_str(), exe);
+  CloseHandle(process);
+  return match;
+}
+bool nativeStart(HWND foreground) {
+  constexpr auto host = L"StartMenuExperienceHost.exe";
+  if (ownedBy(foreground, host))
+    return true;
+  // Windows 11 can focus the embedded search box while Start is visible.
+  if (!ownedBy(foreground, L"SearchHost.exe"))
+    return false;
+  HWND h = nullptr;
+  while ((h = FindWindowExW(nullptr, h, L"Windows.UI.Core.CoreWindow", nullptr)))
+    if (IsWindowVisible(h) && !cloaked(h) && ownedBy(h, host))
+      return true;
+  return false;
+}
+struct StartFallback {
+  static constexpr UINT_PTR timer = 12;
+  HWND origin = nullptr;
+  ULONGLONG deadline = 0;
+  bool closing = false;
+  void cancel() {
+    if (deadline)
+      KillTimer(win, timer);
+    deadline = 0;
+    origin = nullptr;
+    closing = false;
+  }
+  void begin() {
+    origin = GetForegroundWindow();
+    if (origin && origin != win && !modal && SetTimer(win, timer, 16, nullptr))
+      deadline = GetTickCount64() + 900;
+  }
+  bool poll() {
+    if (!deadline)
+      return false;
+    if (modal || GetTickCount64() >= deadline || IsWindowVisible(win)) {
+      cancel();
+      return false;
+    }
+    HWND next = GetForegroundWindow();
+    if (closing) {
+      if (!next || nativeStart(next))
+        return false;
+      bool restored = next == origin || next == GetShellWindow() ||
+                      next == FindWindowW(L"Shell_TrayWnd", nullptr);
+      cancel();
+      return restored;
+    }
+    if (!next || next == origin)
+      return false;
+    if (!nativeStart(next)) {
+      if (!ownedBy(next, L"SearchHost.exe"))
+        cancel();
+      return false;
+    }
+    // Start can retain keyboard focus even after our popup is visible.
+    // Toggle it closed once, then wait for the original window to return.
+    if (GetForegroundWindow() == next) {
+      closing = true;
+      DefWindowProcW(win, WM_SYSCOMMAND, SC_TASKLIST, 0);
+    }
+    return false;
+  }
+} fallback;
 bool combo() {
   for (int vk : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON})
     if (GetAsyncKeyState(vk) & 0x8000)
@@ -74,6 +153,8 @@ LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
         EndMenu())
       return 1;
     if (acceptKey(*info, trial)) {
+      if (!(info->flags & LLKHF_UP))
+        fallback.cancel();
       auto key = info->vkCode;
       if (key == VK_LWIN || key == VK_RWIN) {
         if (event == WM_KEYDOWN || event == WM_SYSKEYDOWN) {
@@ -115,6 +196,7 @@ LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
           // On failure let the original release through.
           if (sent == 1)
             SendInput(1, &sequence[1], sizeof(INPUT));
+          fallback.begin();
         }
       } else if (tap.candidate)
         tap.cancel();
@@ -210,32 +292,48 @@ bool cloaked(HWND window) {
   return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &value, sizeof(value))) && value;
 }
 HWND revealed = nullptr;
+constexpr UINT_PTR barTimer = 13;
+ULONGLONG revealUntil = 0;
 void releaseBar() {
   HWND bar = revealed;
-  revealed = nullptr;
   if (!bar)
     return;
+  revealed = nullptr;
+  KillTimer(win, barTimer);
   if (GetWindow(win, GW_OWNER) == bar)
     SetWindowLongPtrW(win, GWLP_HWNDPARENT, 0);
-  if (IsWindow(bar) && GetForegroundWindow() != bar)
-    PostMessageW(bar, WM_ACTIVATE, WA_INACTIVE, LPARAM(win));
 }
-void reveal() {
-  if (bench || smoke || !(keyboard || mouse))
+bool pointerOnBar(HWND bar) {
+  POINT pt{};
+  RECT r{};
+  return GetCursorPos(&pt) && GetWindowRect(bar, &r) && PtInRect(&r, pt);
+}
+void checkBar() {
+  if (revealed && (GetTickCount64() >= revealUntil || GetForegroundWindow() != win ||
+                   !IsWindow(revealed) || (pointerOnBar(revealed) && !cloaked(revealed))))
+    releaseBar();
+}
+void revealAutoHideBar() {
+  releaseBar();
+  if (GetForegroundWindow() != win || !autoHide())
     return;
   auto bar = taskbar(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST));
-  if (!bar || !autoHide())
+  if (!bar || GetWindow(win, GW_OWNER) || (pointerOnBar(bar) && !cloaked(bar)))
     return;
-  if (revealed != bar)
-    releaseBar();
-  // Explorer keeps the auto-hide bar open while its owned popup is active.
-  // Detach before hiding, otherwise the bar itself inherits foreground focus.
-  if (!GetWindow(win, GW_OWNER))
-    SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(bar));
+  // Only borrow ownership for the reveal animation. Keeping the input queues
+  // joined interferes with Explorer's jump lists and auto-hide over games.
+  SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(bar));
   if (GetWindow(win, GW_OWNER) == bar) {
     revealed = bar;
-    PostMessageW(bar, WM_ACTIVATE, WA_ACTIVE, LPARAM(win));
+    revealUntil = GetTickCount64() + 300;
+    if (!SetTimer(win, barTimer, 25, nullptr) ||
+        !PostMessageW(bar, WM_ACTIVATE, WA_ACTIVE, LPARAM(win)))
+      releaseBar();
   }
+}
+void reveal() {
+  if (!bench && !smoke && (keyboard || mouse))
+    revealAutoHideBar();
 }
 bool onStart(POINT pt, bool *inside = nullptr) {
   auto monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
@@ -349,8 +447,10 @@ LRESULT CALLBACK clicks(int code, WPARAM event, LPARAM l) {
     auto info = reinterpret_cast<const MSLLHOOKSTRUCT *>(l);
     if (acceptClick(info->flags, trial)) {
       if (event == WM_LBUTTONDOWN || event == WM_RBUTTONDOWN || event == WM_MBUTTONDOWN ||
-          event == WM_MOUSEWHEEL)
+          event == WM_MOUSEWHEEL) {
         tap.cancel();
+        fallback.cancel();
+      }
       if (event == WM_LBUTTONDOWN && mouse && (trial || appearance::current.startButton)) {
         bool inside = false;
         armed = onStart(info->pt, &inside);
@@ -378,11 +478,13 @@ LRESULT CALLBACK clicks(int code, WPARAM event, LPARAM l) {
   return CallNextHookEx(nullptr, code, event, l);
 }
 void stop() {
+  releaseBar();
   if (mouse)
     UnhookWindowsHookEx(mouse);
   if (keyboard)
     UnhookWindowsHookEx(keyboard);
   keyboard = mouse = nullptr;
+  fallback.cancel();
   tap.cancel();
   popupShortcut = {};
   armed = false;

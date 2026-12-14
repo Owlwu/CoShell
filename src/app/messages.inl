@@ -1,6 +1,7 @@
 #pragma once
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == taskbarCreated && tray.hIcon) {
+    integration::releaseBar();
     addTray();
     return 0;
   }
@@ -115,6 +116,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       integration::stats.report();
     return 0;
   case WM_TIMER:
+    if (w == integration::barTimer) {
+      integration::checkBar();
+      return 0;
+    }
+    if (w == integration::StartFallback::timer) {
+      if (integration::fallback.poll())
+        SendMessageW(h, WM_HOTKEY, integration::winSource, 0);
+      return 0;
+    }
     if (w == 11 && integration::trial) {
       integration::stats.verifyLater();
       return 0;

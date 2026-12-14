@@ -45,17 +45,7 @@ Config defaults() {
 bool atomicWrite(const fs::path &file, const string &data) {
   if (root.empty())
     return false;
-  error_code ec;
-  fs::create_directories(root, ec);
-  if (ec)
-    return false;
-  auto tmp = file;
-  tmp += L".tmp";
-  ofstream out(tmp, ios::binary | ios::trunc);
-  out << data;
-  out.close();
-  return out &&
-         MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+  return installed::save(file, data);
 }
 bool save(const Config &c) {
   ostringstream out;

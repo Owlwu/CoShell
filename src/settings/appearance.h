@@ -11,6 +11,7 @@ struct Options {
   bool avatar = true, placeIcons = true, largePrograms = false, largeSearch = false;
   bool modernFolder = true;
   int homeRows = pins::defaultRows;
+  bool admin = false;
   bool operator==(const Options &) const = default;
 };
 Options current;
@@ -46,8 +47,12 @@ Options read(const fs::path &file) {
       if (in >> group)
         extra.modernFolder = group;
       int count;
-      if (in >> count && count >= pins::minRows && count <= pins::maxRows)
+      if (in >> count && count >= pins::minRows && count <= pins::maxRows) {
         extra.homeRows = count;
+        bool admin;
+        if (in >> admin)
+          extra.admin = admin;
+      }
     }
     return extra;
   }
@@ -56,21 +61,13 @@ Options read(const fs::path &file) {
 bool save(const fs::path &file, const Options &data) {
   if (file.empty())
     return false;
-  error_code ec;
-  fs::create_directories(file.parent_path(), ec);
-  if (ec)
-    return false;
-  auto temp = file;
-  temp += L".tmp";
-  ofstream out(temp);
+  ostringstream out;
   out << data.tint << " " << data.opacity << " " << data.acrylic << " " << data.settings << " "
       << data.files << " " << data.pinyin << " " << data.boost << " " << data.primary << " "
       << data.winKey << " " << data.startButton << " " << data.avatar << " " << data.placeIcons
       << " " << data.largePrograms << " " << data.largeSearch << " " << data.modernFolder << " "
-      << data.homeRows << "\n";
-  out.close();
-  return out && MoveFileExW(temp.c_str(), file.c_str(),
-                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+      << data.homeRows << " " << data.admin << "\n";
+  return out && installed::save(file, out.str());
 }
 void apply() {
   HIGHCONTRASTW hc{sizeof(hc)};

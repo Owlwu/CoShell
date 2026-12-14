@@ -3,6 +3,7 @@ namespace preferences {
 HWND dialog = nullptr;
 appearance::Options pending;
 startup::State initialStartup;
+scheduled::Mode initialMode;
 constexpr COLORREF colors[] = {RGB(235, 230, 252), base, RGB(218, 237, 253)};
 void populate(HWND h) {
   SendDlgItemMessageW(h, 131, CB_SETCURSEL, pending.homeRows - pins::minRows, 0);
@@ -21,6 +22,7 @@ void populate(HWND h) {
   for (int i = 0; i < 4; ++i)
     CheckDlgButton(h, 126 + i, display[i] ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(h, 130, pending.modernFolder ? BST_CHECKED : BST_UNCHECKED);
+  CheckDlgButton(h, 134, pending.admin ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(h, 121, pending.winKey ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(h, 122, pending.startButton ? BST_CHECKED : BST_UNCHECKED);
   SetDlgItemTextW(h, 123,
@@ -32,7 +34,8 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_INITDIALOG) {
     dialog = h;
     pending = appearance::current;
-    initialStartup = startup::inspect(startup::shortcut());
+    initialStartup =
+        installed::active ? startup::State::conflict : startup::inspect(startup::shortcut());
     if (initialStartup == startup::State::conflict) {
       EnableWindow(GetDlgItem(h, 132), FALSE);
       SetDlgItemTextW(h, 133, L"请检查启动文件夹中的 CoShell.lnk");
@@ -40,6 +43,16 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
       CheckDlgButton(h, 132, BST_CHECKED);
       if (initialStartup == startup::State::legacy)
         SetDlgItemTextW(h, 133, L"保存后将更新为当前版本并在托盘运行");
+    }
+    if (installed::active && !bench && !smoke) {
+      initialMode = scheduled::Login{}.inspect();
+      bool available = initialMode != scheduled::Mode::conflict;
+      EnableWindow(GetDlgItem(h, 132), available);
+      CheckDlgButton(
+          h, 132, available && initialMode != scheduled::Mode::off ? BST_CHECKED : BST_UNCHECKED);
+      SetDlgItemTextW(h, 133,
+                      available ? L"通过任务计划程序在登录后启动"
+                                : L"无法验证登录任务，请检查任务计划程序");
     }
     auto add = [&](int id, LPCWSTR v) { SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, LPARAM(v)); };
     for (auto v : {L"浅紫", L"雾灰", L"冰蓝", L"自定义"})
@@ -92,11 +105,22 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     return TRUE;
   }
   if (id == IDOK) {
+    bool enable = IsDlgButtonChecked(h, 132) == BST_CHECKED;
+    auto mode = !enable         ? scheduled::Mode::off
+                : pending.admin ? scheduled::Mode::admin
+                                : scheduled::Mode::normal;
+    bool updateTask = installed::active && !bench && !smoke &&
+                      initialMode != scheduled::Mode::conflict && initialMode != mode;
+    if (updateTask && !scheduled::configure(mode)) {
+      MessageBoxW(h, L"无法更新登录任务，设置未保存。", L"CoShell", MB_ICONERROR);
+      return TRUE;
+    }
     if (!(pending == appearance::current) && !appearance::save(appearance::path, pending)) {
+      if (updateTask && !scheduled::configure(initialMode))
+        initialMode = mode;
       MessageBoxW(h, L"保存失败，请检查本地配置目录的权限。", L"CoShell", MB_ICONERROR);
       return TRUE;
     }
-    bool enable = IsDlgButtonChecked(h, 132) == BST_CHECKED;
     if (initialStartup != startup::State::conflict &&
         initialStartup != (enable ? startup::State::current : startup::State::off) &&
         !startup::save(startup::shortcut(), enable)) {
@@ -122,6 +146,10 @@ INT_PTR CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
     int i = int(SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0));
     if (i != CB_ERR)
       pending.homeRows = i + pins::minRows;
+    return TRUE;
+  }
+  if (id == 134) {
+    pending.admin = IsDlgButtonChecked(h, id) == BST_CHECKED;
     return TRUE;
   }
   if (id == 130) {

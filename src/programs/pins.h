@@ -43,15 +43,7 @@ void load() {
 bool save(const vector<Item> &next) {
   if (file.empty() || next.size() > maxRows)
     return false;
-  error_code ec;
-  fs::create_directories(file.parent_path(), ec);
-  if (ec)
-    return false;
-  auto tmp = file;
-  tmp += L".tmp";
-  ofstream out(tmp, ios::binary | ios::trunc);
-  if (!out)
-    return false;
+  ostringstream out;
   for (auto &a : next) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, a.path.data(), int(a.path.size()),
                                 nullptr, 0, nullptr, nullptr);
@@ -62,9 +54,7 @@ bool save(const vector<Item> &next) {
                         line.data(), n, nullptr, nullptr);
     out << line << '\n';
   }
-  out.close();
-  if (!out ||
-      !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+  if (!out || !installed::save(file, out.str()))
     return false;
   entries = next;
   return true;

@@ -138,6 +138,8 @@ struct StartFallback {
     return false;
   }
 } fallback;
+// Stop any pending fullscreen focus retry on the next deliberate input.
+unsigned inputGeneration = 0;
 bool combo() {
   for (int vk : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON})
     if (GetAsyncKeyState(vk) & 0x8000)
@@ -153,8 +155,10 @@ LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
         EndMenu())
       return 1;
     if (acceptKey(*info, trial)) {
-      if (!(info->flags & LLKHF_UP))
+      if (!(info->flags & LLKHF_UP)) {
+        ++inputGeneration;
         fallback.cancel();
+      }
       auto key = info->vkCode;
       if (key == VK_LWIN || key == VK_RWIN) {
         if (event == WM_KEYDOWN || event == WM_SYSKEYDOWN) {
@@ -293,43 +297,55 @@ bool cloaked(HWND window) {
 }
 HWND revealed = nullptr;
 constexpr UINT_PTR barTimer = 13;
-ULONGLONG revealUntil = 0;
+void detachBar() {
+  if (revealed && GetWindow(win, GW_OWNER) == revealed)
+    SetWindowLongPtrW(win, GWLP_HWNDPARENT, 0);
+}
 void releaseBar() {
   HWND bar = revealed;
   if (!bar)
     return;
-  revealed = nullptr;
   KillTimer(win, barTimer);
-  if (GetWindow(win, GW_OWNER) == bar)
-    SetWindowLongPtrW(win, GWLP_HWNDPARENT, 0);
+  detachBar();
+  revealed = nullptr;
 }
 bool pointerOnBar(HWND bar) {
   POINT pt{};
   RECT r{};
   return GetCursorPos(&pt) && GetWindowRect(bar, &r) && PtInRect(&r, pt);
 }
-void checkBar() {
-  if (revealed && (GetTickCount64() >= revealUntil || GetForegroundWindow() != win ||
-                   !IsWindow(revealed) || (pointerOnBar(revealed) && !cloaked(revealed))))
+// Leave Explorer independent while hovering its buttons so jump lists can
+// take focus. Resume ownership when the pointer returns to the open menu.
+void updateBar(bool hovering) {
+  if (hovering) {
+    detachBar();
+    return;
+  }
+  if (GetWindow(win, GW_OWNER))
+    return;
+  SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(revealed));
+  if (GetWindow(win, GW_OWNER) != revealed ||
+      !PostMessageW(revealed, WM_ACTIVATE, WA_ACTIVE, LPARAM(win)))
     releaseBar();
+}
+void checkBar() {
+  if (!revealed)
+    return;
+  if (!IsWindowVisible(win) || GetForegroundWindow() != win || !IsWindowVisible(revealed)) {
+    releaseBar();
+    return;
+  }
+  updateBar(pointerOnBar(revealed) && !cloaked(revealed));
 }
 void revealAutoHideBar() {
   releaseBar();
-  if (GetForegroundWindow() != win || !autoHide())
+  if (GetForegroundWindow() != win || !autoHide() || GetWindow(win, GW_OWNER))
     return;
-  auto bar = taskbar(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST));
-  if (!bar || GetWindow(win, GW_OWNER) || (pointerOnBar(bar) && !cloaked(bar)))
-    return;
-  // Only borrow ownership for the reveal animation. Keeping the input queues
-  // joined interferes with Explorer's jump lists and auto-hide over games.
-  SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(bar));
-  if (GetWindow(win, GW_OWNER) == bar) {
-    revealed = bar;
-    revealUntil = GetTickCount64() + 300;
-    if (!SetTimer(win, barTimer, 25, nullptr) ||
-        !PostMessageW(bar, WM_ACTIVATE, WA_ACTIVE, LPARAM(win)))
-      releaseBar();
-  }
+  revealed = taskbar(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST));
+  if (revealed && SetTimer(win, barTimer, 25, nullptr))
+    checkBar();
+  else
+    releaseBar();
 }
 void reveal() {
   if (!bench && !smoke && (keyboard || mouse))
@@ -447,7 +463,8 @@ LRESULT CALLBACK clicks(int code, WPARAM event, LPARAM l) {
     auto info = reinterpret_cast<const MSLLHOOKSTRUCT *>(l);
     if (acceptClick(info->flags, trial)) {
       if (event == WM_LBUTTONDOWN || event == WM_RBUTTONDOWN || event == WM_MBUTTONDOWN ||
-          event == WM_MOUSEWHEEL) {
+          event == WM_XBUTTONDOWN || event == WM_MOUSEWHEEL) {
+        ++inputGeneration;
         tap.cancel();
         fallback.cancel();
       }

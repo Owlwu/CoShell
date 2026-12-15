@@ -67,6 +67,7 @@ HWND win, edit, ev;
 HFONT normal, captionFont, glyph, symbolFont, arrowFont, menuFont;
 int dpi = 96, sel = 0, hover = -1, page = 0;
 bool keyboardSelection = false;
+bool testFullscreen = false;
 bool smoke = false, all = false, bench = false, online = false, waiting = false, modal = false,
      hot = false;
 wstring query, downloads;
@@ -176,7 +177,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   integration::trial = wstring(cmd) == L"--test-input";
   smoke = wstring(cmd) == L"--smoke";
   const bool testFallback = wstring(cmd) == L"--test-start-fallback";
-  bench = testFallback || wstring(cmd) == L"--bench";
+  const bool testTaskbar = wstring(cmd) == L"--test-taskbar";
+  testFullscreen = testTaskbar || wstring(cmd) == L"--test-fullscreen";
+  bench = testFallback || testFullscreen || wstring(cmd) == L"--bench";
   installed::detect();
   if (installed::active && (!wcscmp(cmd, L"--setup-admin") || !wcscmp(cmd, L"--setup-normal"))) {
     if (!IsUserAnAdmin())
@@ -320,7 +323,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     SetTimer(win, 3, 40, nullptr);
   if (wstring(cmd) == L"--settings")
     PostMessageW(win, WM_APP + 7, 0, 0);
-  else if (!integration::trial && !background && !testFallback)
+  else if (!integration::trial && !background && !testFallback && !testFullscreen)
     openMenu();
   int result = 0;
   if (smoke) {
@@ -372,7 +375,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     result = ok ? 0 : 4;
     DestroyWindow(win);
   } else if (bench) {
-    result = testFallback ? (checkStartFallback() ? 0 : 6) : benchmark(indexMs);
+    if (testFullscreen)
+      result = (testTaskbar ? checkTaskbar() : checkFullscreen()) ? 0 : 8;
+    else
+      result = testFallback ? (checkStartFallback() ? 0 : 6) : benchmark(indexMs);
     DestroyWindow(win);
   } else {
     MSG msg;

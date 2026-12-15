@@ -5,6 +5,7 @@
 // without changing its client coordinates or intercepting clicks on the desktop.
 namespace portrait {
 HWND overlay{};
+bool menuPainted = false;
 int rendered = 0;
 wstring renderedApp;
 wstring accountImage() {
@@ -104,7 +105,8 @@ void hide() {
     ShowWindow(overlay, SW_HIDE);
 }
 void sync() {
-  if (!query.empty() || !IsWindowVisible(win)) {
+  if (!menuPainted || !query.empty() || !IsWindowVisible(win) || integration::cloaked(win) ||
+      ((!bench || testFullscreen) && GetForegroundWindow() != win)) {
     hide();
     return;
   }
@@ -137,6 +139,7 @@ void sync() {
   RECT r{};
   GetWindowRect(overlay, &r);
   if (!IsWindowVisible(overlay) || r.left != at.x || r.top != at.y)
-    SetWindowPos(overlay, HWND_TOPMOST, at.x, at.y, size, size, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(overlay, nullptr, at.x, at.y, size, size,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER);
 }
 } // namespace portrait

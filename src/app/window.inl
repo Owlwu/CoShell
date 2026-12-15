@@ -60,6 +60,95 @@ void scale(int next) {
   MoveWindow(edit, px(44), px(menuHeight() - 24) - tm.tmHeight / 2, px(199), tm.tmHeight + 1, TRUE);
   layout();
 }
+void focusMenu(HWND previous) {
+  SetForegroundWindow(win);
+  // A hook notification does not itself deliver input to our window.
+  // Retry only for an explicit shell activation with unchanged foreground.
+  if (previous && previous != win && GetForegroundWindow() == previous &&
+      !IsHungAppWindow(previous)) {
+    DWORD source = GetCurrentThreadId(), target = GetWindowThreadProcessId(previous, nullptr);
+    if (target && source != target && AttachThreadInput(source, target, TRUE)) {
+      SetForegroundWindow(win);
+      AttachThreadInput(source, target, FALSE);
+    }
+  }
+  if (GetForegroundWindow() == win)
+    SetFocus(edit);
+}
+struct FullscreenOpen {
+  static constexpr UINT_PTR timer = 14;
+  HWND origin{};
+  ULONGLONG until{};
+  unsigned generation{};
+  int retries{};
+  void stop() {
+    if (origin)
+      KillTimer(win, timer);
+    origin = nullptr;
+  }
+  void begin(HWND previous) {
+    stop();
+    RECT r{};
+    MONITORINFO mi{sizeof(mi)};
+    if (!previous || previous == win || previous == GetShellWindow() ||
+        !GetWindowRect(previous, &r) ||
+        !GetMonitorInfoW(MonitorFromWindow(previous, MONITOR_DEFAULTTONULL), &mi) ||
+        r.left > mi.rcMonitor.left || r.top > mi.rcMonitor.top ||
+        r.right < mi.rcMonitor.right || r.bottom < mi.rcMonitor.bottom ||
+        (GetWindowLongW(previous, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+      return;
+    if (SetTimer(win, timer, 40, nullptr)) {
+      origin = previous;
+      generation = integration::inputGeneration;
+      retries = 2;
+      until = GetTickCount64() + 400;
+    }
+  }
+  bool pending() const {
+    return origin && !modal && generation == integration::inputGeneration &&
+           GetTickCount64() < until;
+  }
+  bool defer(HWND next) const {
+    return pending() && retries && (!next || next == origin);
+  }
+  void check() {
+    if (!origin)
+      return;
+    HWND front = GetForegroundWindow();
+    if (!pending() || !IsWindowVisible(win) || (front && front != win && front != origin)) {
+      stop();
+      if (!modal && front != win && IsWindowVisible(win))
+        hide();
+      return;
+    }
+    if (!front)
+      return;
+    RECT r{};
+    GetWindowRect(win, &r);
+    POINT center{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    bool covered = GetAncestor(WindowFromPoint(center), GA_ROOT) == origin;
+    if (front == win && !covered && !integration::cloaked(win)) {
+      if (GetFocus() != edit)
+        SetFocus(edit);
+      if (!IsWindowVisible(portrait::overlay))
+        portrait::sync();
+      return;
+    }
+    if (!retries) {
+      hide();
+      return;
+    }
+    --retries;
+    integration::releaseBar();
+    SetWindowPos(win, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (front == origin)
+      focusMenu(origin);
+    if (GetForegroundWindow() == win) {
+      RedrawWindow(win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+      integration::reveal();
+    }
+  }
+} fullscreenOpen;
 void openMenu(bool fromShellInput = false) {
   auto previous = GetForegroundWindow();
   position();
@@ -68,24 +157,18 @@ void openMenu(bool fromShellInput = false) {
     SetWindowTextW(edit, L"");
   else
     change();
+  fullscreenOpen.begin(fromShellInput ? previous : nullptr);
   ShowWindow(win, SW_SHOW);
-  SetForegroundWindow(win);
-  // A hook notification does not itself deliver input to our window.
-  // Retry only for an explicit shell activation with unchanged foreground.
-  if (fromShellInput && previous && previous != win && GetForegroundWindow() == previous &&
-      !IsHungAppWindow(previous)) {
-    DWORD source = GetCurrentThreadId(), target = GetWindowThreadProcessId(previous, nullptr);
-    if (target && source != target && AttachThreadInput(source, target, TRUE)) {
-      SetForegroundWindow(win);
-      AttachThreadInput(source, target, FALSE);
-    }
-  }
-  SetFocus(edit);
+  focusMenu(fromShellInput ? previous : nullptr);
+  UpdateWindow(win);
+  portrait::sync();
   integration::reveal();
   documents::requestArrows();
-  UpdateWindow(win);
 }
 void hide() {
+  fullscreenOpen.stop();
+  portrait::menuPainted = false;
+  portrait::hide();
   integration::releaseBar();
   ShowWindow(win, SW_HIDE);
 }

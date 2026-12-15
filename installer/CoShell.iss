@@ -3,7 +3,7 @@
 #define Lic2 "..\vendor\pinyin.LICENSE"
 [Setup]
 AppName=CoShell
-AppVersion=1.0.1
+AppVersion=1.0.3
 AppPublisher=CoShell
 #ifdef TestRoot
 AppId=CoShell.DisposableTest.4094B70B
@@ -59,7 +59,9 @@ Filename: "{app}\CoShell.exe"; Parameters: "--startup"; Flags: postinstall nowai
 
 [Code]
 const
-  PreviousHash = '0EFB5D4A9863B16B5EED8F0F6797362A55BDAD37355ECED64F12BBE71E0CEA97';
+  Hash100 = '0EFB5D4A9863B16B5EED8F0F6797362A55BDAD37355ECED64F12BBE71E0CEA97';
+  Hash101 = '1B5361815DBBEF87DA3BB6D4ED07F5D6FF08B64BB0773CA43EAE21F69E9C38B0';
+  Hash102 = 'A88DF24290F827110011E4D1045DDA5BCB2A987765379CD731482BF469D68C35';
   ImageHash = '{#GetSHA256OfFile(Exe)}';
   LicenseHash = '{#GetSHA256OfFile(Lic1)}';
   PinyinHash = '{#GetSHA256OfFile(Lic2)}';
@@ -74,7 +76,7 @@ var
   OwnProfile, OwnApp, Moved, OwnMenu, TaskCreated, Finished, Recorded: Boolean;
   LinkHash, MenuHash: String;
   Upgrade, Replaced: Boolean;
-  RestoreFile: String;
+  RestoreFile, PreviousHash: String;
 
 function Attr(path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -103,7 +105,7 @@ begin
 #endif
   Target := Expected + '\CoShell.exe';
   SavedLink := Profile + '\PortableStartup.backup';
-  RestoreFile := Expected + '\CoShell.1.0.0.rollback';
+  RestoreFile := Expected + '\CoShell.rollback';
 end;
 function SafeDir(path: String): Boolean;
 begin
@@ -135,10 +137,13 @@ end;
 procedure InitializeWizard;
 begin
   Paths;
+  if SafeDir(Expected) and SameFile(Target, Hash102) then PreviousHash := Hash102
+  else if SafeDir(Expected) and SameFile(Target, Hash101) then PreviousHash := Hash101
+  else PreviousHash := Hash100;
   Upgrade := CanUpdate;
   if Upgrade then begin
-    WizardForm.WelcomeLabel1.Caption := '更新 CoShell 到 1.0.1';
-    WizardForm.WelcomeLabel2.Caption := '已检测到 CoShell 1.0.0。更新会关闭正在运行的菜单，并保留现有设置、固定项目、启动快捷方式备份和登录任务。';
+    WizardForm.WelcomeLabel1.Caption := '更新 CoShell 到 1.0.3';
+    WizardForm.WelcomeLabel2.Caption := '更新会关闭正在运行的菜单，并保留现有设置、固定项目、启动快捷方式备份和登录任务。';
   end;
 end;
 procedure DeleteOwned(path, digest: String);

@@ -6,6 +6,110 @@ void pump() {
     DispatchMessageW(&msg);
   }
 }
+// Opt-in live Explorer test. Do not move the pointer or change auto-hide.
+bool checkTaskbar() {
+  ShowWindow(win, SW_HIDE);
+  if (!integration::autoHide())
+    return false;
+  for (bool fullscreen : {false, true}) {
+    MONITORINFO mi{sizeof(mi)};
+    POINT pt{};
+    GetCursorPos(&pt);
+    if (!GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi))
+      return false;
+    auto r = mi.rcMonitor;
+    auto app = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, L"STATIC", L"CoShell test",
+                               WS_POPUP | SS_GRAYRECT, r.left, r.top,
+                               fullscreen ? r.right - r.left : 80, fullscreen ? r.bottom - r.top : 80,
+                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!app)
+      return false;
+    SetLayeredWindowAttributes(app, 0, 1, LWA_ALPHA);
+    ShowWindow(app, SW_SHOW);
+    SetForegroundWindow(app);
+    bool ok = GetForegroundWindow() == app;
+    if (ok) {
+      openMenu(true);
+      integration::revealAutoHideBar();
+      auto bar = integration::revealed;
+      auto shown = [&]() {
+        RECT bounds{};
+        return bar && IsWindowVisible(bar) && !integration::cloaked(bar) &&
+               GetWindowRect(bar, &bounds) && integration::barVisible(r, bounds);
+      };
+      auto start = GetTickCount64();
+      while (ok && GetTickCount64() - start < 3000) {
+        pump();
+        if (GetTickCount64() - start > 500)
+          ok = integration::revealed == bar && IsWindowVisible(win) && shown();
+        Sleep(15);
+      }
+      hide();
+      ok &= !integration::revealed && !GetWindow(win, GW_OWNER);
+      SetForegroundWindow(app);
+      start = GetTickCount64();
+      while (ok && shown() && GetTickCount64() - start < 3000) {
+        pump();
+        Sleep(15);
+      }
+      ok &= !shown();
+    }
+    DestroyWindow(app);
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+// Opt-in foreground test. Use a near-transparent fullscreen window instead
+// of controlling a game or generating any keyboard/mouse input.
+bool checkFullscreen() {
+  MONITORINFO mi{sizeof(mi)};
+  POINT cursor{};
+  GetCursorPos(&cursor);
+  if (!GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &mi))
+    return false;
+  RECT r = mi.rcMonitor;
+  HWND game = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, L"STATIC", L"CoShell test",
+                              WS_POPUP | SS_GRAYRECT, r.left, r.top, r.right - r.left,
+                              r.bottom - r.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!game)
+    return false;
+  auto wait = [](DWORD ms) {
+    auto start = GetTickCount64();
+    while (GetTickCount64() - start < ms) {
+      pump();
+      Sleep(4);
+    }
+  };
+  ShowWindow(win, SW_HIDE);
+  SetLayeredWindowAttributes(game, 0, 1, LWA_ALPHA);
+  ShowWindow(game, SW_SHOW);
+  SetForegroundWindow(game);
+  wait(60);
+  bool ok = GetForegroundWindow() == game;
+  if (ok) {
+    SendMessageW(win, WM_HOTKEY, integration::winSource, 0);
+    ok &= fullscreenOpen.defer(game) && !fullscreenOpen.defer(GetShellWindow());
+    SetForegroundWindow(game);
+    ok &= GetForegroundWindow() == game && !IsWindowVisible(portrait::overlay);
+    wait(150);
+    GetWindowRect(win, &r);
+    POINT center{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    ok &= GetForegroundWindow() == win && GetFocus() == edit && portrait::menuPainted &&
+          GetAncestor(WindowFromPoint(center), GA_ROOT) == win && fullscreenOpen.retries < 2;
+    SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    wait(110);
+    ok &= GetAncestor(WindowFromPoint(center), GA_ROOT) == win;
+    ++integration::inputGeneration;
+    ok &= !fullscreenOpen.defer(game);
+    SetForegroundWindow(game);
+    wait(100);
+    ok &= !IsWindowVisible(win) && !IsWindowVisible(portrait::overlay) && !fullscreenOpen.origin;
+  }
+  hide();
+  DestroyWindow(game);
+  return ok;
+}
 // Opt-in desktop test. Exercise the real Start UI without sending global keys.
 bool checkStartFallback() {
   auto owner = CreateWindowW(L"STATIC", L"CoShell test", WS_POPUP, 10, 10, 12, 12, nullptr,
@@ -1168,7 +1272,10 @@ int benchmark(double indexMs) {
     SetWindowLongPtrW(win, GWLP_HWNDPARENT, LONG_PTR(testBar));
     barOk &= GetWindow(win, GW_OWNER) == testBar;
     integration::revealed = testBar;
-    integration::revealUntil = GetTickCount64();
+    integration::updateBar(true);
+    barOk &= integration::revealed == testBar && !GetWindow(win, GW_OWNER);
+    integration::updateBar(false);
+    barOk &= GetWindow(win, GW_OWNER) == testBar;
     integration::checkBar();
     barOk &= !integration::revealed && !GetWindow(win, GW_OWNER);
   } else {

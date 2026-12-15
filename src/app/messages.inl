@@ -40,9 +40,11 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
           GdiFlush();
           appearance::composite(surface.bits, width, height, query.empty(), inkMask.bits);
         }
-        BitBlt(out, 0, 0, width, height, surface.dc, 0, 0, SRCCOPY);
-      } else
+        portrait::menuPainted = BitBlt(out, 0, 0, width, height, surface.dc, 0, 0, SRCCOPY) != 0;
+      } else {
         draw(out);
+        portrait::menuPainted = true;
+      }
     }
     EndPaint(h, &ps);
     if (normal)
@@ -94,8 +96,11 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       openMenu();
     return 0;
   case WM_ACTIVATE:
-    if (!bench && !modal && LOWORD(w) == WA_INACTIVE)
-      hide();
+    if ((!bench || testFullscreen) && !modal && LOWORD(w) == WA_INACTIVE) {
+      portrait::hide();
+      if (!fullscreenOpen.defer(HWND(l)))
+        hide();
+    }
     return 0;
   case WM_COMMAND:
     if (edit && HWND(l) == edit && HIWORD(w) == EN_CHANGE)
@@ -116,6 +121,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       integration::stats.report();
     return 0;
   case WM_TIMER:
+    if (w == FullscreenOpen::timer) {
+      fullscreenOpen.check();
+      return 0;
+    }
     if (w == integration::barTimer) {
       integration::checkBar();
       return 0;
@@ -281,6 +290,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     break;
   case WM_SHOWWINDOW:
     if (!w) {
+      fullscreenOpen.stop();
+      portrait::menuPainted = false;
       places::stopHover();
       surface.release();
       inkMask.release();

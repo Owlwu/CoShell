@@ -98,7 +98,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_ACTIVATE:
     if ((!bench || testFullscreen) && !modal && LOWORD(w) == WA_INACTIVE) {
       portrait::hide();
-      if (!fullscreenOpen.defer(HWND(l)))
+      if (!menuActivation.defer(HWND(l)))
         hide();
     }
     return 0;
@@ -121,8 +121,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       integration::stats.report();
     return 0;
   case WM_TIMER:
-    if (w == FullscreenOpen::timer) {
-      fullscreenOpen.check();
+    if (w == MenuActivation::timer) {
+      menuActivation.check();
       return 0;
     }
     if (w == integration::barTimer) {
@@ -290,7 +290,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     break;
   case WM_SHOWWINDOW:
     if (!w) {
-      fullscreenOpen.stop();
+      menuActivation.stop();
       portrait::menuPainted = false;
       places::stopHover();
       surface.release();

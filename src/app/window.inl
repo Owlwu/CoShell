@@ -75,7 +75,18 @@ void focusMenu(HWND previous) {
   if (GetForegroundWindow() == win)
     SetFocus(edit);
 }
-struct FullscreenOpen {
+// A login-started popup can retain an application cloak. Only clear that
+// flag on our own launcher, leaving shell/virtual desktop cloaks alone.
+bool uncloakMenu() {
+  DWORD flags{};
+  if (FAILED(DwmGetWindowAttribute(win, DWMWA_CLOAKED, &flags, sizeof(flags))) ||
+      !(flags & DWM_CLOAKED_APP))
+    return false;
+  BOOL cloak = FALSE;
+  DwmSetWindowAttribute(win, DWMWA_CLOAK, &cloak, sizeof(cloak));
+  return true;
+}
+struct MenuActivation {
   static constexpr UINT_PTR timer = 14;
   HWND origin{};
   ULONGLONG until{};
@@ -86,16 +97,11 @@ struct FullscreenOpen {
       KillTimer(win, timer);
     origin = nullptr;
   }
-  void begin(HWND previous) {
+  void begin(HWND previous, bool recovering) {
     stop();
-    RECT r{};
-    MONITORINFO mi{sizeof(mi)};
-    if (!previous || previous == win || previous == GetShellWindow() ||
-        !GetWindowRect(previous, &r) ||
-        !GetMonitorInfoW(MonitorFromWindow(previous, MONITOR_DEFAULTTONULL), &mi) ||
-        r.left > mi.rcMonitor.left || r.top > mi.rcMonitor.top ||
-        r.right < mi.rcMonitor.right || r.bottom < mi.rcMonitor.bottom ||
-        (GetWindowLongW(previous, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+    if (!previous || previous == win)
+      return;
+    if (!recovering && !fullscreen(previous))
       return;
     if (SetTimer(win, timer, 40, nullptr)) {
       origin = previous;
@@ -103,6 +109,17 @@ struct FullscreenOpen {
       retries = 2;
       until = GetTickCount64() + 400;
     }
+  }
+  static bool fullscreen(HWND previous) {
+    RECT r{};
+    MONITORINFO mi{sizeof(mi)};
+    if (previous == GetShellWindow() || !GetWindowRect(previous, &r) ||
+        !GetMonitorInfoW(MonitorFromWindow(previous, MONITOR_DEFAULTTONULL), &mi) ||
+        r.left > mi.rcMonitor.left || r.top > mi.rcMonitor.top ||
+        r.right < mi.rcMonitor.right || r.bottom < mi.rcMonitor.bottom ||
+        (GetWindowLongW(previous, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+      return false;
+    return true;
   }
   bool pending() const {
     return origin && !modal && generation == integration::inputGeneration &&
@@ -140,6 +157,7 @@ struct FullscreenOpen {
     }
     --retries;
     integration::releaseBar();
+    uncloakMenu();
     SetWindowPos(win, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (front == origin)
       focusMenu(origin);
@@ -148,16 +166,17 @@ struct FullscreenOpen {
       integration::reveal();
     }
   }
-} fullscreenOpen;
+} menuActivation;
 void openMenu(bool fromShellInput = false) {
   auto previous = GetForegroundWindow();
+  bool recovering = uncloakMenu();
   position();
   // WM_SETTEXT sends EN_CHANGE synchronously. Avoid rebuilding the layout twice.
   if (GetWindowTextLengthW(edit))
     SetWindowTextW(edit, L"");
   else
     change();
-  fullscreenOpen.begin(fromShellInput ? previous : nullptr);
+  menuActivation.begin(fromShellInput ? previous : nullptr, recovering);
   ShowWindow(win, SW_SHOW);
   focusMenu(fromShellInput ? previous : nullptr);
   UpdateWindow(win);
@@ -166,7 +185,7 @@ void openMenu(bool fromShellInput = false) {
   documents::requestArrows();
 }
 void hide() {
-  fullscreenOpen.stop();
+  menuActivation.stop();
   portrait::menuPainted = false;
   portrait::hide();
   integration::releaseBar();

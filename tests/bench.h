@@ -8,6 +8,7 @@ void pump() {
 }
 // Opt-in live Explorer test. Do not move the pointer or change auto-hide.
 bool checkTaskbar() {
+  ofstream trace(fs::path(startup::executable()).parent_path() / "taskbar-test.txt");
   ShowWindow(win, SW_HIDE);
   if (!integration::autoHide())
     return false;
@@ -29,7 +30,24 @@ bool checkTaskbar() {
     SetForegroundWindow(app);
     bool ok = GetForegroundWindow() == app;
     if (ok) {
-      openMenu(true);
+      // A login-started launcher can still be app-cloaked on its first show.
+      BOOL cloak = TRUE;
+      ok &= SUCCEEDED(DwmSetWindowAttribute(win, DWMWA_CLOAK, &cloak, sizeof(cloak))) &&
+            integration::cloaked(win);
+      SendMessageW(win, WM_HOTKEY, integration::winSource, 0);
+      trace << "open " << ok << " armed " << (menuActivation.origin == app)
+            << " visible " << IsWindowVisible(win) << " cloak " << integration::cloaked(win) << endl;
+      if (!fullscreen) {
+        // Reproduce a transient return to the ordinary app on remote login.
+        Sleep(18);
+        SetForegroundWindow(app);
+        ok &= GetForegroundWindow() == app && IsWindowVisible(win);
+        Sleep(50);
+        pump();
+        ok &= GetForegroundWindow() == win && menuActivation.retries < 2;
+        trace << "recovered " << ok << " retries_left " << menuActivation.retries
+              << " foreground " << (GetForegroundWindow() == win) << endl;
+      }
       integration::revealAutoHideBar();
       auto bar = integration::revealed;
       auto shown = [&]() {
@@ -41,7 +59,8 @@ bool checkTaskbar() {
       while (ok && GetTickCount64() - start < 3000) {
         pump();
         if (GetTickCount64() - start > 500)
-          ok = integration::revealed == bar && IsWindowVisible(win) && shown();
+          ok = integration::revealed == bar && IsWindowVisible(win) && !integration::cloaked(win) &&
+               GetForegroundWindow() == win && GetFocus() == edit && portrait::menuPainted && shown();
         Sleep(15);
       }
       hide();
@@ -89,22 +108,22 @@ bool checkFullscreen() {
   bool ok = GetForegroundWindow() == game;
   if (ok) {
     SendMessageW(win, WM_HOTKEY, integration::winSource, 0);
-    ok &= fullscreenOpen.defer(game) && !fullscreenOpen.defer(GetShellWindow());
+    ok &= menuActivation.defer(game) && !menuActivation.defer(GetShellWindow());
     SetForegroundWindow(game);
     ok &= GetForegroundWindow() == game && !IsWindowVisible(portrait::overlay);
     wait(150);
     GetWindowRect(win, &r);
     POINT center{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
     ok &= GetForegroundWindow() == win && GetFocus() == edit && portrait::menuPainted &&
-          GetAncestor(WindowFromPoint(center), GA_ROOT) == win && fullscreenOpen.retries < 2;
+          GetAncestor(WindowFromPoint(center), GA_ROOT) == win && menuActivation.retries < 2;
     SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     wait(110);
     ok &= GetAncestor(WindowFromPoint(center), GA_ROOT) == win;
     ++integration::inputGeneration;
-    ok &= !fullscreenOpen.defer(game);
+    ok &= !menuActivation.defer(game);
     SetForegroundWindow(game);
     wait(100);
-    ok &= !IsWindowVisible(win) && !IsWindowVisible(portrait::overlay) && !fullscreenOpen.origin;
+    ok &= !IsWindowVisible(win) && !IsWindowVisible(portrait::overlay) && !menuActivation.origin;
   }
   hide();
   DestroyWindow(game);
@@ -1288,17 +1307,19 @@ int benchmark(double indexMs) {
     ++errors;
   // Test routing without synthesizing any system keyboard or mouse input.
   KBDLLHOOKSTRUCT event{};
-  bool routes = integration::acceptKey(event, false) && integration::acceptClick(0, false);
+  bool routes = integration::acceptKey(event) && integration::acceptClick(0);
+  event.vkCode = VK_LWIN;
   event.flags = LLKHF_INJECTED;
-  routes &= !integration::acceptKey(event, false) && integration::acceptKey(event, true);
+  routes &= integration::acceptKey(event);
+  event.flags |= LLKHF_UP;
+  routes &= integration::acceptKey(event);
   event.dwExtraInfo = integration::releaseTag;
-  routes &= !integration::acceptKey(event, true);
+  routes &= !integration::acceptKey(event);
   event.dwExtraInfo = 0;
   event.flags |= LLKHF_LOWER_IL_INJECTED;
-  routes &= !integration::acceptKey(event, true);
-  routes &= !integration::acceptClick(LLMHF_INJECTED, false) &&
-            integration::acceptClick(LLMHF_INJECTED, true) &&
-            !integration::acceptClick(LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED, true);
+  routes &= !integration::acceptKey(event);
+  routes &= integration::acceptClick(LLMHF_INJECTED) &&
+            !integration::acceptClick(LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED);
   log << "remote_input_routing " << routes << endl;
   if (!routes)
     ++errors;

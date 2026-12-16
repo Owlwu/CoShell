@@ -4,16 +4,14 @@ namespace integration {
 HHOOK keyboard = nullptr, mouse = nullptr;
 bool trial = false;
 constexpr WPARAM winSource = 2, buttonSource = 3;
-// Remote control software may use injected events. Only the explicit input
-// trial opts in. Our own mask/release must never re-enter the gesture logic.
+// Remote clients can mix device and injected events in one gesture.
+// Keep our own synthetic release and lower-integrity input out of routing.
 constexpr ULONG_PTR releaseTag = 0x436F536854617055ull;
-bool acceptKey(const KBDLLHOOKSTRUCT &event, bool allowRemote) {
-  if (!(event.flags & LLKHF_INJECTED))
-    return true;
-  return allowRemote && event.dwExtraInfo != releaseTag && !(event.flags & LLKHF_LOWER_IL_INJECTED);
+bool acceptKey(const KBDLLHOOKSTRUCT &event) {
+  return event.dwExtraInfo != releaseTag && !(event.flags & LLKHF_LOWER_IL_INJECTED);
 }
-bool acceptClick(DWORD flags, bool allowRemote) {
-  return !(flags & LLMHF_INJECTED) || (allowRemote && !(flags & LLMHF_LOWER_IL_INJECTED));
+bool acceptClick(DWORD flags) {
+  return !(flags & LLMHF_LOWER_IL_INJECTED);
 }
 constexpr UINT inputReport = WM_APP + 11;
 struct InputCounts {
@@ -154,7 +152,7 @@ LRESULT CALLBACK keys(int code, WPARAM event, LPARAM l) {
                                  GetForegroundWindow() == win) &&
         EndMenu())
       return 1;
-    if (acceptKey(*info, trial)) {
+    if (acceptKey(*info)) {
       if (!(info->flags & LLKHF_UP)) {
         ++inputGeneration;
         fallback.cancel();
@@ -461,7 +459,7 @@ bool armed = false;
 LRESULT CALLBACK clicks(int code, WPARAM event, LPARAM l) {
   if (code == HC_ACTION) {
     auto info = reinterpret_cast<const MSLLHOOKSTRUCT *>(l);
-    if (acceptClick(info->flags, trial)) {
+    if (acceptClick(info->flags)) {
       if (event == WM_LBUTTONDOWN || event == WM_RBUTTONDOWN || event == WM_MBUTTONDOWN ||
           event == WM_XBUTTONDOWN || event == WM_MOUSEWHEEL) {
         ++inputGeneration;
